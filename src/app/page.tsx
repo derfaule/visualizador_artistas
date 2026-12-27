@@ -9,28 +9,11 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { DATA, normalizeBandName } from "@/lib/data";
 import type { SelectedNode } from "@/components/NetworkGraph";
+import CablesBackground from "@/components/CablesBackground";
+import { bandColor, bandHue } from "@/lib/colors";
 
 const NetworkGraph = lazy(() => import("@/components/NetworkGraph"));
 const DetailPanel = lazy(() => import("@/components/DetailPanel"));
-
-const BAND_COLORS: Record<string, string> = {
-  "Lira Unión": "bg-indigo-100 text-indigo-800 border-indigo-200",
-  "Jazz Nicolás": "bg-blue-100 text-blue-800 border-blue-200",
-  "Orquesta de Jorge Marín Vieco": "bg-cyan-100 text-cyan-800 border-cyan-200",
-  "Orquesta Tropical": "bg-orange-100 text-orange-800 border-orange-200",
-  "Orquesta Swing Stars": "bg-purple-100 text-purple-800 border-purple-200",
-  "Orquesta Rítmica": "bg-teal-100 text-teal-800 border-teal-200",
-  "Los Estudiantes": "bg-lime-100 text-lime-800 border-lime-200",
-  "Orquesta Medellín": "bg-red-100 text-red-800 border-red-200",
-  "Los Ases del Ritmo": "bg-green-100 text-green-800 border-green-200",
-  "Los Caballeros del Ritmo": "bg-yellow-100 text-yellow-800 border-yellow-200",
-  "Orquesta Sonolux": "bg-pink-100 text-pink-800 border-pink-200",
-  "Los Ídolos": "bg-fuchsia-100 text-fuchsia-800 border-fuchsia-200",
-  "Sexteto Miramar": "bg-rose-100 text-rose-800 border-rose-200",
-  "Los Corraleros de Majagual": "bg-amber-100 text-amber-800 border-amber-200",
-  "El Combo de las Estrellas": "bg-sky-100 text-sky-800 border-sky-200",
-  "Los Diplomáticos": "bg-violet-100 text-violet-800 border-violet-200",
-};
 
 type View = "graph" | "cards";
 
@@ -83,7 +66,7 @@ export default function Home() {
       {/* Header */}
       <div className="border-b px-6 py-4 flex flex-col gap-4 md:flex-row md:items-center md:justify-between shrink-0">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Visualizador de Artistas</h1>
+          <h1 className="font-display text-3xl font-bold tracking-tight text-primary">Visualizador de Artistas</h1>
           <p className="text-muted-foreground text-sm">Colombian music bands · members · instruments</p>
         </div>
         <div className="flex gap-2">
@@ -100,7 +83,7 @@ export default function Home() {
       <div className="flex flex-1 min-h-0 overflow-hidden">
 
         {/* ── Left sidebar ─────────────────────────────────────────────────── */}
-        <aside className="w-52 shrink-0 border-r flex flex-col bg-background">
+        <aside className="w-52 shrink-0 border-r flex flex-col bg-card/50">
           {/* Search – always visible */}
           <div className="p-3 border-b">
             <Input
@@ -148,6 +131,10 @@ export default function Home() {
 
         {/* ── Main content ──────────────────────────────────────────────────── */}
         <div className="flex-1 min-w-0 overflow-hidden relative">
+          <CablesBackground
+            hue={selectedBand ? bandHue(selectedBand) / 360 : 0.1}
+            energy={selectedBand || graphSelected ? 1 : 0}
+          />
           <AnimatePresence mode="wait">
             {view === "graph" ? (
               <motion.div
@@ -202,11 +189,12 @@ export default function Home() {
                   {groupedByBand.map(({ band, memberMap, context }) => (
                     <Card
                       key={band}
-                      className="cursor-pointer hover:shadow-md transition-shadow"
+                      className="cursor-pointer bg-card/70 backdrop-blur border-t-2 transition-transform hover:-translate-y-1 hover:shadow-xl"
+                      style={{ borderTopColor: bandColor(band) }}
                       onClick={() => handleBandFilter(band)}
                     >
                       <CardHeader className="pb-3">
-                        <CardTitle className="text-base">{band}</CardTitle>
+                        <CardTitle className="font-display text-lg">{band}</CardTitle>
                         <CardDescription className="text-xs">{context}</CardDescription>
                       </CardHeader>
                       <CardContent className="space-y-1.5">
@@ -217,7 +205,8 @@ export default function Home() {
                               {note && <span className="text-xs text-muted-foreground italic">{note}</span>}
                             </div>
                             <Badge
-                              className={`text-xs shrink-0 ${BAND_COLORS[band] ?? "bg-gray-100 text-gray-800"}`}
+                              className="text-xs shrink-0"
+                              style={{ color: bandColor(band), borderColor: bandColor(band, 0.35), background: bandColor(band, 0.12) }}
                               variant="outline"
                             >
                               {role}
