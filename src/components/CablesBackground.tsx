@@ -44,27 +44,18 @@ export default function CablesBackground({ hue, energy }: Props) {
     return () => clearInterval(timer);
   }, [loaded, hue, energy]);
 
+  if (!hasPatch) return null;
+
   return (
     <div aria-hidden className="absolute inset-0 overflow-hidden pointer-events-none">
-      {hasPatch ? (
-        <iframe
-          ref={frameRef}
-          src={PATCH_URL}
-          title="Background animation"
-          tabIndex={-1}
-          onLoad={() => setLoaded(true)}
-          className="h-full w-full border-0"
-        />
-      ) : (
-        // Placeholder until a patch is added.
-        <div
-          className="h-full w-full transition-[background] duration-1000"
-          style={{
-            background: `radial-gradient(ellipse at 25% 20%, hsl(${hue * 360} 70% 45% / ${0.2 + energy * 0.1}), transparent 55%),
-              radial-gradient(ellipse at 80% 85%, hsl(${hue * 360 + 310} 65% 40% / 0.18), transparent 60%)`,
-          }}
-        />
-      )}
+      <iframe
+        ref={frameRef}
+        src={PATCH_URL}
+        title="Background animation"
+        tabIndex={-1}
+        onLoad={() => setLoaded(true)}
+        className="h-full w-full border-0"
+      />
     </div>
   );
 }

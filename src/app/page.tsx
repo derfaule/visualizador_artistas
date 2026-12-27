@@ -2,17 +2,16 @@
 
 import { useState, lazy, Suspense } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { ChevronDown } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Eye, Waypoints } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { DATA, normalizeBandName } from "@/lib/data";
-import type { SelectedNode } from "@/components/NetworkGraph";
+import { CATEGORY_COLORS, type Category, type SelectedNode } from "@/components/NetworkGraph";
 import CablesBackground from "@/components/CablesBackground";
 import { bandColor, bandHue } from "@/lib/colors";
 
-const NetworkGraph = lazy(() => import("@/components/NetworkGraph"));
+import NetworkGraph from "@/components/NetworkGraph";
 const DetailPanel = lazy(() => import("@/components/DetailPanel"));
 
 type View = "graph" | "cards";
@@ -23,6 +22,7 @@ export default function Home() {
   const [view, setView] = useState<View>("graph");
   const [graphSelected, setGraphSelected] = useState<SelectedNode | null>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [category, setCategory] = useState<Category | null>(null);
 
   const bands = [...new Set(DATA.map((d) => normalizeBandName(d.band).name))];
 
@@ -61,80 +61,90 @@ export default function Home() {
     setGraphSelected(band && band !== selectedBand ? { type: "band", id: band } : null);
   };
 
+  const memberBands = new Map<string, Set<string>>();
+  DATA.forEach((d) => {
+    const set = memberBands.get(d.member) ?? new Set<string>();
+    memberBands.set(d.member, set.add(normalizeBandName(d.band).name));
+  });
+  const multiCount = [...memberBands.values()].filter((set) => set.size > 1).length;
+
+  const chips: { id: Category; label: string; count: number }[] = [
+    { id: "band", label: "Bands", count: bands.length },
+    { id: "member", label: "Musicians", count: memberBands.size - multiCount },
+    { id: "multi", label: "In several bands", count: multiCount },
+  ];
+
+  const toggleCategory = (id: Category) => {
+    const next = category === id ? null : id;
+    setCategory(next);
+    setFiltersOpen(next === "band");
+    setSelectedBand(null);
+    setGraphSelected(null);
+  };
+
   return (
-    <main className="h-screen bg-background flex flex-col overflow-hidden">
-      {/* Header */}
-      <div className="border-b px-6 py-4 flex flex-col gap-4 md:flex-row md:items-center md:justify-between shrink-0">
-        <div>
-          <h1 className="font-display text-3xl font-bold tracking-tight text-primary">Visualizador de Artistas</h1>
-          <p className="text-muted-foreground text-sm">Colombian music bands · members · instruments</p>
-        </div>
-        <div className="flex gap-2">
-          <Button variant={view === "graph" ? "default" : "outline"} size="sm" onClick={() => setView("graph")}>
-            Network Graph
-          </Button>
-          <Button variant={view === "cards" ? "default" : "outline"} size="sm" onClick={() => setView("cards")}>
-            Cards
-          </Button>
-        </div>
+    <main className="h-screen relative overflow-hidden bg-background">
+      <CablesBackground
+        hue={selectedBand ? bandHue(selectedBand) / 360 : 0.6}
+        energy={selectedBand || graphSelected ? 1 : 0}
+      />
+
+      {/* ── Title, categories and search ────────────────────────────────── */}
+      <div className="absolute left-3 top-3 z-20 flex max-h-[calc(100%-1.5rem)] w-56 flex-col items-start gap-0.5">
+        <h1 className="whitespace-nowrap rounded-sm bg-white px-1.5 py-0.5 text-base font-medium text-black">
+          Visualizador de Artistas
+        </h1>
+        {chips.map(({ id, label, count }) => (
+          <button
+            key={id}
+            aria-pressed={category === id}
+            onClick={() => toggleCategory(id)}
+            className={`ml-4 flex items-center gap-2 transition-opacity ${category && category !== id ? "opacity-40" : ""}`}
+          >
+            <span className="rounded-sm px-1.5 py-0.5 text-base text-black" style={{ background: CATEGORY_COLORS[id] }}>
+              {label}
+            </span>
+            <span className="text-sm text-muted-foreground">[ {count} ]</span>
+          </button>
+        ))}
+        <Input
+          placeholder="Search…"
+          aria-label="Search"
+          value={search}
+          onChange={(e) => { setSearch(e.target.value); setGraphSelected(null); }}
+          className="ml-4 mt-2 h-8 w-48 shrink-0 bg-card text-sm"
+        />
+        {filtersOpen && (
+          <div className="ml-4 min-h-0 w-48 overflow-y-auto rounded-md border bg-card py-1">
+            {bands.map((band) => (
+              <button
+                key={band}
+                className={`block w-full truncate px-3 py-1 text-left text-sm hover:bg-accent ${selectedBand === band ? "bg-accent font-semibold" : ""}`}
+                onClick={() => handleBandFilter(band)}
+                title={band}
+              >
+                {band}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Body row */}
-      <div className="flex flex-1 min-h-0 overflow-hidden">
-
-        {/* ── Left sidebar ─────────────────────────────────────────────────── */}
-        <aside className="w-52 shrink-0 border-r flex flex-col bg-card/50">
-          {/* Search – always visible */}
-          <div className="p-3 border-b">
-            <Input
-              placeholder="Search…"
-              value={search}
-              onChange={(e) => { setSearch(e.target.value); setGraphSelected(null); }}
-              className="h-8 text-sm"
-            />
-          </div>
-
-          {/* Bands toggle */}
+      {/* ── View switch ─────────────────────────────────────────────────── */}
+      <div className="absolute left-1/2 top-3 z-20 flex -translate-x-1/2 rounded-full bg-neutral-600/80 text-sm">
+        {([["graph", "Graph", Waypoints], ["cards", "Cards", Eye]] as const).map(([id, label, Icon]) => (
           <button
-            className="flex items-center justify-between px-3 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground hover:text-foreground hover:bg-accent transition-colors border-b"
-            onClick={() => setFiltersOpen((v) => !v)}
+            key={id}
+            aria-pressed={view === id}
+            onClick={() => setView(id)}
+            className={`flex items-center gap-1.5 rounded-full px-3 py-1 ${view === id ? "bg-white text-black" : "text-white"}`}
           >
-            Bands
-            <ChevronDown
-              className="w-3.5 h-3.5 transition-transform duration-200"
-              style={{ transform: filtersOpen ? "rotate(180deg)" : "rotate(0deg)" }}
-            />
+            <Icon className="h-3.5 w-3.5" /> {label}
           </button>
+        ))}
+      </div>
 
-          {/* Band list – collapsed by default */}
-          {filtersOpen && (
-            <div className="overflow-y-auto flex-1 py-1">
-              <button
-                className={`w-full text-left px-3 py-1.5 text-sm hover:bg-accent transition-colors ${selectedBand === null ? "font-semibold text-primary" : "text-foreground"}`}
-                onClick={() => { setSelectedBand(null); setGraphSelected(null); }}
-              >
-                All bands
-              </button>
-              {bands.map((band) => (
-                <button
-                  key={band}
-                  className={`w-full text-left px-3 py-1.5 text-sm hover:bg-accent transition-colors truncate ${selectedBand === band ? "font-semibold text-primary bg-accent/50" : "text-foreground"}`}
-                  onClick={() => handleBandFilter(band)}
-                  title={band}
-                >
-                  {band}
-                </button>
-              ))}
-            </div>
-          )}
-        </aside>
-
-        {/* ── Main content ──────────────────────────────────────────────────── */}
-        <div className="flex-1 min-w-0 overflow-hidden relative">
-          <CablesBackground
-            hue={selectedBand ? bandHue(selectedBand) / 360 : 0.1}
-            energy={selectedBand || graphSelected ? 1 : 0}
-          />
+      {/* ── Main content ──────────────────────────────────────────────────── */}
           <AnimatePresence mode="wait">
             {view === "graph" ? (
               <motion.div
@@ -145,21 +155,16 @@ export default function Home() {
                 exit={{ opacity: 0 }}
                 transition={{ duration: 0.2 }}
               >
-                <Suspense fallback={
-                  <div className="flex items-center justify-center h-full text-muted-foreground">
-                    Loading graph…
-                  </div>
-                }>
-                  <NetworkGraph
-                    highlight={search || undefined}
-                    selected={graphSelected}
-                    onSelect={(node) => {
-                      setGraphSelected(node);
-                      if (node?.type === "band") setSelectedBand(node.id);
-                      else if (!node) setSelectedBand(null);
-                    }}
-                  />
-                </Suspense>
+                <NetworkGraph
+                  highlight={search || undefined}
+                  category={category}
+                  selected={graphSelected}
+                  onSelect={(node) => {
+                    setGraphSelected(node);
+                    if (node?.type === "band") setSelectedBand(node.id);
+                    else if (!node) setSelectedBand(null);
+                  }}
+                />
 
                 <AnimatePresence>
                   {graphSelected && (
@@ -179,7 +184,7 @@ export default function Home() {
             ) : (
               <motion.div
                 key="cards"
-                className="absolute inset-0 overflow-y-auto p-6"
+                className="absolute inset-0 overflow-y-auto p-6 pt-16 pl-64"
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -8 }}
@@ -194,7 +199,7 @@ export default function Home() {
                       onClick={() => handleBandFilter(band)}
                     >
                       <CardHeader className="pb-3">
-                        <CardTitle className="font-display text-lg">{band}</CardTitle>
+                        <CardTitle className="text-lg">{band}</CardTitle>
                         <CardDescription className="text-xs">{context}</CardDescription>
                       </CardHeader>
                       <CardContent className="space-y-1.5">
@@ -225,8 +230,6 @@ export default function Home() {
               </motion.div>
             )}
           </AnimatePresence>
-        </div>
-      </div>
     </main>
   );
 }

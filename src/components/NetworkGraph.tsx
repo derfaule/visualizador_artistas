@@ -2,13 +2,21 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DATA, normalizeBandName } from "@/lib/data";
-import { bandColor } from "@/lib/colors";
 import { forceCollide, forceLink, forceManyBody, forceSimulation, forceX, forceY } from "d3";
 
 export type SelectedNode = { type: "band" | "member"; id: string };
+export type Category = "band" | "member" | "multi";
+
+export const CATEGORY_COLORS: Record<Category, string> = {
+  band: "#2f7bff",
+  member: "#c84bf7",
+  multi: "#ffd43b",
+};
 
 interface Props {
   highlight?: string;
+  /** Lights up every node of one category when nothing else is selected. */
+  category?: Category | null;
   selected?: SelectedNode | null;
   onSelect?: (node: SelectedNode | null) => void;
 }
@@ -28,25 +36,8 @@ interface LinkDatum {
   bandId: string;
 }
 
-function wrapLabel(name: string): string[] {
-  if (name.length <= 14) return [name];
-  const words = name.split(/\s+/);
-  const lines: string[] = [];
-  let cur = "";
-  for (const w of words) {
-    const next = cur ? `${cur} ${w}` : w;
-    if (next.length <= 14) {
-      cur = next;
-    } else {
-      if (cur) lines.push(cur);
-      else lines.push(w.slice(0, 14));
-      cur = cur ? w : "";
-      if (lines.length >= 2) { cur = ""; break; }
-    }
-  }
-  if (cur && lines.length < 2) lines.push(cur);
-  return lines;
-}
+const categoryOf = (n: NodeDatum): Category =>
+  n.type === "band" ? "band" : n.bands.length > 1 ? "multi" : "member";
 
 function buildGraphData() {
   const bands = [...new Set(DATA.map((d) => normalizeBandName(d.band).name))];
@@ -92,20 +83,21 @@ function buildGraphData() {
   // pulls its members into a cluster; shared musicians sit between clusters.
   // Forces work on copies of the links, because d3 rewrites their endpoints.
   forceSimulation(nodes)
-    .force("link", forceLink<NodeDatum, LinkDatum>(links.map((l) => ({ ...l }))).distance(55).strength(0.7))
-    .force("charge", forceManyBody().strength(-160).distanceMax(260))
-    .force("collide", forceCollide<NodeDatum>((n) => (n.type === "band" ? 52 : 11)))
-    .force("x", forceX(0).strength(0.11))
-    .force("y", forceY(0).strength(0.18))
+    .force("link", forceLink<NodeDatum, LinkDatum>(links.map((l) => ({ ...l }))).distance(34).strength(0.7))
+    .force("charge", forceManyBody().strength(-110).distanceMax(320))
+    .force("collide", forceCollide<NodeDatum>((n) => (n.type === "band" ? 18 : 6)))
+    .force("x", forceX(0).strength(0.07))
+    .force("y", forceY(0).strength(0.11))
     .stop()
     .tick(400);
 
   return { nodes, links };
 }
 
-export default function NetworkGraph({ highlight, selected, onSelect }: Props) {
+export default function NetworkGraph({ highlight, category, selected, onSelect }: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
   const draggedRef = useRef(false);
+  const zoomRef = useRef<(factor: number) => void>(() => {});
   const [view, setView] = useState({ x: 0, y: 0, k: 1 });
   const [hovered, setHovered] = useState<string | null>(null);
   const { nodes, links } = useMemo(() => buildGraphData(), []);
@@ -118,14 +110,21 @@ export default function NetworkGraph({ highlight, selected, onSelect }: Props) {
     const { width, height } = svg.getBoundingClientRect();
     const xs = nodes.map((n) => n.x);
     const ys = nodes.map((n) => n.y);
-    const [minX, maxX] = [Math.min(...xs) - 60, Math.max(...xs) + 60];
-    const [minY, maxY] = [Math.min(...ys) - 60, Math.max(...ys) + 80];
-    const fit = Math.min(1, width / (maxX - minX), height / (maxY - minY));
+    const [minX, maxX] = [Math.min(...xs) - 40, Math.max(...xs) + 40];
+    const [minY, maxY] = [Math.min(...ys) - 40, Math.max(...ys) + 40];
+    const fit = Math.min(1.6, width / (maxX - minX), height / (maxY - minY));
     setView({
       k: fit,
       x: width / 2 - ((minX + maxX) / 2) * fit,
       y: height / 2 - ((minY + maxY) / 2) * fit,
     });
+
+    const zoom = (factor: number, px: number, py: number) =>
+      setView((v) => {
+        const k = Math.max(0.2, Math.min(6, v.k * factor));
+        return { k, x: px - ((px - v.x) / v.k) * k, y: py - ((py - v.y) / v.k) * k };
+      });
+    zoomRef.current = (factor) => zoom(factor, svg.clientWidth / 2, svg.clientHeight / 2);
 
     let last: { x: number; y: number } | null = null;
     let travelled = 0;
@@ -133,12 +132,7 @@ export default function NetworkGraph({ highlight, selected, onSelect }: Props) {
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const rect = svg.getBoundingClientRect();
-      const px = e.clientX - rect.left;
-      const py = e.clientY - rect.top;
-      setView((v) => {
-        const k = Math.max(0.04, Math.min(4, v.k * (e.deltaY > 0 ? 0.9 : 1.1)));
-        return { k, x: px - ((px - v.x) / v.k) * k, y: py - ((py - v.y) / v.k) * k };
-      });
+      zoom(e.deltaY > 0 ? 0.9 : 1.1, e.clientX - rect.left, e.clientY - rect.top);
     };
     const onDown = (e: PointerEvent) => {
       last = { x: e.clientX, y: e.clientY };
@@ -175,14 +169,16 @@ export default function NetworkGraph({ highlight, selected, onSelect }: Props) {
     const hl = highlight?.toLowerCase();
     if (hl) return new Set(nodes.filter((n) => n.name.toLowerCase().includes(hl)).map((n) => n.id));
     const id = selected ? `${selected.type}::${selected.id}` : hovered;
-    if (!id) return null;
+    if (!id) {
+      return category ? new Set(nodes.filter((n) => categoryOf(n) === category).map((n) => n.id)) : null;
+    }
     const set = new Set([id]);
     links.forEach(({ source, target }) => {
       if (source.id === id) set.add(target.id);
       if (target.id === id) set.add(source.id);
     });
     return set;
-  }, [highlight, selected, hovered, nodes, links]);
+  }, [highlight, category, selected, hovered, nodes, links]);
 
   const select = (node: NodeDatum) => {
     if (draggedRef.current) return;
@@ -194,7 +190,7 @@ export default function NetworkGraph({ highlight, selected, onSelect }: Props) {
     onClick: (e: React.MouseEvent) => { e.stopPropagation(); select(node); },
     onPointerEnter: () => setHovered(node.id),
     onPointerLeave: () => setHovered(null),
-    opacity: !lit || lit.has(node.id) ? 1 : 0.12,
+    opacity: !lit || lit.has(node.id) ? 1 : 0.15,
     className: "cursor-pointer transition-opacity duration-300",
   });
 
@@ -206,75 +202,65 @@ export default function NetworkGraph({ highlight, selected, onSelect }: Props) {
         onClick={() => { if (!draggedRef.current) onSelect?.(null); }}
       >
         <g transform={`translate(${view.x},${view.y}) scale(${view.k})`}>
-          {links.map(({ source, target, bandId }) => {
-            const mid = (source.x + target.x) / 2;
-            const on = lit ? lit.has(source.id) && lit.has(target.id) : false;
-            return (
-              <path
-                key={`${source.id}->${target.id}`}
-                d={`M${source.x},${source.y} C${mid},${source.y} ${mid},${target.y} ${target.x},${target.y}`}
-                fill="none"
-                stroke={bandColor(bandId)}
-                strokeWidth={on ? 2 : 1}
-                opacity={!lit ? 0.3 : on ? 0.9 : 0.05}
-                className="transition-opacity duration-300"
-              />
-            );
-          })}
-
-          {nodes.filter((n) => n.type === "member").map((node) => {
-            const multi = node.bands.length > 1;
-            return (
-              <g key={node.id} {...nodeProps(node)}>
-                <circle
-                  cx={node.x}
-                  cy={node.y}
-                  r={multi ? 7 : 5}
-                  fill={multi ? "#fdf6e3" : bandColor(node.bands[0], 0.55)}
-                  stroke={multi ? "#f0b45a" : bandColor(node.bands[0])}
-                  strokeWidth={1.5}
+          <g className="graph-intro">
+            {links.map(({ source, target }) => {
+              const on = lit ? lit.has(source.id) && lit.has(target.id) : false;
+              return (
+                <line
+                  key={`${source.id}->${target.id}`}
+                  x1={source.x}
+                  y1={source.y}
+                  x2={target.x}
+                  y2={target.y}
+                  stroke={on ? "#d4d4d4" : "#3a3a3a"}
+                  strokeWidth={0.7}
+                  opacity={lit && !on ? 0.25 : 1}
                 />
-                <title>{node.name}</title>
-                {lit?.has(node.id) && (
-                  <text x={node.x} y={node.y - 11} textAnchor="middle" fontSize={11} fill="#f5efe4">
-                    {node.name}
-                  </text>
-                )}
-              </g>
-            );
-          })}
+              );
+            })}
 
-          {nodes.filter((n) => n.type === "band").map((node) => (
-            <g key={node.id} {...nodeProps(node)}>
-              <circle cx={node.x} cy={node.y} r={34} fill={bandColor(node.name, 0.18)} />
-              <circle cx={node.x} cy={node.y} r={22} fill={bandColor(node.name)} />
-              {wrapLabel(node.name).map((line, i) => (
-                <text
-                  key={i}
-                  x={node.x}
-                  y={node.y + 45 + i * 14}
-                  textAnchor="middle"
-                  fontSize={11}
-                  fontWeight={600}
-                  fill="#f5efe4"
-                >
-                  {line}
-                </text>
-              ))}
-            </g>
-          ))}
+            {nodes.map((node) => {
+              const isBand = node.type === "band";
+              const r = isBand ? 7 : 3.5;
+              const active = lit?.has(node.id);
+              // Band names show at rest; musician names only when picked out.
+              const showName = lit ? active && (isBand || lit.size < 40) : isBand;
+              return (
+                <g key={node.id} {...nodeProps(node)}>
+                  <circle cx={node.x} cy={node.y} r={r + 4} fill="transparent" />
+                  <circle cx={node.x} cy={node.y} r={r} fill={CATEGORY_COLORS[categoryOf(node)]} />
+                  <title>{node.name}</title>
+                  {showName && (
+                    <text
+                      x={node.x}
+                      y={node.y - r - 4}
+                      textAnchor="middle"
+                      fontSize={isBand ? 8 : 6.5}
+                      fill={active ? "#ffffff" : "#a3a3a3"}
+                      stroke="#0a0a0a"
+                      strokeWidth={2.5}
+                      paintOrder="stroke"
+                    >
+                      {node.name}
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+          </g>
         </g>
       </svg>
-      <div className="absolute bottom-4 left-4 flex gap-4 text-xs text-muted-foreground bg-card/70 backdrop-blur px-3 py-2 rounded-lg border z-10 pointer-events-none">
-        <span className="flex items-center gap-1.5">
-          <span className="w-4 h-4 rounded-full bg-amber-400 inline-block" /> Band
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-full bg-amber-50 inline-block border border-amber-400" /> Multi-band
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span className="w-2 h-2 rounded-full bg-amber-400/50 inline-block border border-amber-400" /> Member
-        </span>
+      <div className="absolute bottom-6 right-6 flex gap-1">
+        {([["−", 0.75, "Zoom out"], ["+", 1.33, "Zoom in"]] as const).map(([label, factor, name]) => (
+          <button
+            key={name}
+            aria-label={name}
+            onClick={() => zoomRef.current(factor)}
+            className="h-8 w-8 rounded-full bg-white text-lg leading-none text-black hover:bg-neutral-300"
+          >
+            {label}
+          </button>
+        ))}
       </div>
     </div>
   );

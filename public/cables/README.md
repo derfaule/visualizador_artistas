@@ -2,7 +2,7 @@
 
 Export your patch from cables.gl for your own website, and unzip it into this folder
 so that `public/cables/index.html` exists. The app then uses it as the background.
-Without it, a gradient is shown.
+Without it, the background stays plain.
 
 In the patch:
 
