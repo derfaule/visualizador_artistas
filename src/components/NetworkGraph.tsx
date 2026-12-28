@@ -103,11 +103,37 @@ function buildGraphData() {
   return { nodes, links };
 }
 
+const PER_RING = 14;
+
+/** Where the focused node's connections go: rings around the place it already has. */
+function focusLayout(nodes: NodeDatum[], selected: SelectedNode | null | undefined) {
+  const center = selected && nodes.find((n) => n.type === selected.type && n.name === selected.id);
+  if (!center) return null;
+  const near = nodes.filter((n) =>
+    center.type === "band" ? n.type === "member" && n.bands.includes(center.name) : n.type === "band" && center.bands.includes(n.name)
+  );
+  const places = new Map([[center.id, { x: center.x, y: center.y }]]);
+  near.forEach((node, i) => {
+    const ring = Math.floor(i / PER_RING);
+    const inRing = Math.min(PER_RING, near.length - ring * PER_RING);
+    const angle = ((i % PER_RING) / inRing) * Math.PI * 2 - Math.PI / 2 + ring * 0.22;
+    const radius = 90 + ring * 55;
+    places.set(node.id, {
+      x: center.x + Math.cos(angle) * radius * 1.35,
+      y: center.y + Math.sin(angle) * radius,
+    });
+  });
+  const radius = 90 + Math.floor(Math.max(0, near.length - 1) / PER_RING) * 55;
+  return { center, places, halfWidth: radius * 1.35 + 70, halfHeight: radius + 35 };
+}
+
 export default function NetworkGraph({ highlight, category, role, selected, onSelect }: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
   const draggedRef = useRef(false);
   const zoomRef = useRef<(factor: number) => void>(() => {});
-  const [view, setView] = useState({ x: 0, y: 0, k: 1 });
+  // `smooth` animates the camera into and out of focus, but not while panning or zooming.
+  const [view, setView] = useState({ x: 0, y: 0, k: 1, smooth: false });
+  const homeView = useRef<{ x: number; y: number; k: number } | null>(null);
   const [hovered, setHovered] = useState<string | null>(null);
   const { nodes, links } = useMemo(() => buildGraphData(), []);
 
@@ -123,6 +149,7 @@ export default function NetworkGraph({ highlight, category, role, selected, onSe
     const [minY, maxY] = [Math.min(...ys) - 40, Math.max(...ys) + 40];
     const fit = Math.min(1.6, width / (maxX - minX), height / (maxY - minY));
     setView({
+      smooth: false,
       k: fit,
       x: width / 2 - ((minX + maxX) / 2) * fit,
       y: height / 2 - ((minY + maxY) / 2) * fit,
@@ -131,7 +158,7 @@ export default function NetworkGraph({ highlight, category, role, selected, onSe
     const zoom = (factor: number, px: number, py: number) =>
       setView((v) => {
         const k = Math.max(0.2, Math.min(6, v.k * factor));
-        return { k, x: px - ((px - v.x) / v.k) * k, y: py - ((py - v.y) / v.k) * k };
+        return { smooth: false, k, x: px - ((px - v.x) / v.k) * k, y: py - ((py - v.y) / v.k) * k };
       });
     zoomRef.current = (factor) => zoom(factor, svg.clientWidth / 2, svg.clientHeight / 2);
 
@@ -155,7 +182,7 @@ export default function NetworkGraph({ highlight, category, role, selected, onSe
       last = { x: e.clientX, y: e.clientY };
       travelled += Math.abs(dx) + Math.abs(dy);
       if (travelled > 4) draggedRef.current = true;
-      setView((v) => ({ ...v, x: v.x + dx, y: v.y + dy }));
+      setView((v) => ({ ...v, smooth: false, x: v.x + dx, y: v.y + dy }));
     };
     const onUp = () => { last = null; };
 
@@ -172,6 +199,32 @@ export default function NetworkGraph({ highlight, category, role, selected, onSe
       window.removeEventListener("pointercancel", onUp);
     };
   }, [nodes]);
+
+  const focus = useMemo(() => focusLayout(nodes, selected), [nodes, selected]);
+
+  // Move the camera to the focused node, clear of the side columns, and back again.
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const frame = requestAnimationFrame(() => {
+      if (!focus) {
+        const home = homeView.current;
+        homeView.current = null;
+        if (home) setView({ ...home, smooth: true });
+        return;
+      }
+      const { width, height } = svg.getBoundingClientRect();
+      const wide = width > 900;
+      const left = wide ? 250 : 0;
+      const free = width - left - (wide ? 470 : 0);
+      const k = Math.min(2.4, free / (focus.halfWidth * 2), (height - 130) / (focus.halfHeight * 2));
+      setView((v) => {
+        homeView.current ??= { x: v.x, y: v.y, k: v.k };
+        return { smooth: true, k, x: left + free / 2 - focus.center.x * k, y: height / 2 - focus.center.y * k };
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focus]);
 
   // Hovering previews a node's connections when nothing else is focused.
   const lit = useMemo(() => {
@@ -191,8 +244,8 @@ export default function NetworkGraph({ highlight, category, role, selected, onSe
     onClick: (e: React.MouseEvent) => { e.stopPropagation(); select(node); },
     onPointerEnter: () => setHovered(node.id),
     onPointerLeave: () => setHovered(null),
-    opacity: !lit || lit.has(node.id) ? 1 : 0.14,
-    className: "cursor-pointer transition-opacity duration-300",
+    opacity: !lit || lit.has(node.id) ? 1 : focus ? 0.07 : 0.14,
+    className: "cursor-pointer transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none",
   });
 
   return (
@@ -202,10 +255,13 @@ export default function NetworkGraph({ highlight, category, role, selected, onSe
         className="w-full h-full cursor-grab active:cursor-grabbing touch-none select-none"
         onClick={() => { if (!draggedRef.current) onSelect?.(null); }}
       >
-        <g transform={`translate(${view.x},${view.y}) scale(${view.k})`}>
+        <g
+          style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})` }}
+          className={view.smooth ? "transition-transform duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none" : ""}
+        >
           <g className="graph-intro">
             {links.map(({ source, target }) => {
-              const on = lit ? lit.has(source.id) && lit.has(target.id) : false;
+              const on = !focus && lit ? lit.has(source.id) && lit.has(target.id) : false;
               return (
                 <line
                   key={`${source.id}->${target.id}`}
@@ -215,36 +271,53 @@ export default function NetworkGraph({ highlight, category, role, selected, onSe
                   y2={target.y}
                   stroke={on ? "#e5e5e5" : "#2c2c2c"}
                   strokeWidth={on ? 1 : 0.7}
-                  opacity={lit && !on ? 0.2 : 1}
+                  opacity={focus ? 0.08 : lit && !on ? 0.2 : 1}
                 />
               );
             })}
 
+            {focus && (
+              <g key={focus.center.id} className="focus-links">
+                {[...focus.places].slice(1).map(([id, { x, y }]) => (
+                  <line key={id} x1={focus.center.x} y1={focus.center.y} x2={x} y2={y} stroke="#737373" strokeWidth={0.8} />
+                ))}
+              </g>
+            )}
+
             {nodes.map((node) => {
               const isBand = node.type === "band";
-              const r = radiusOf(node);
+              const place = focus?.places.get(node.id);
+              const chosen = node === focus?.center;
+              const r = chosen ? 16 : place ? Math.max(5, radiusOf(node)) : radiusOf(node);
               const active = lit?.has(node.id);
-              const chosen = selected?.type === node.type && selected.id === node.name;
-              // At rest only the larger bands are named; zooming in names the rest.
-              const showName = lit
-                ? active && (isBand || lit.size < 30)
-                : isBand && ((membersOf.get(node.name)?.length ?? 0) >= 9 || view.k > 1.6);
+              // In focus, name what is in the ring. At rest, only the larger bands.
+              const showName = focus
+                ? !!place
+                : lit
+                  ? active && (isBand || lit.size < 30)
+                  : isBand && ((membersOf.get(node.name)?.length ?? 0) >= 9 || view.k > 1.6);
+              // Text keeps the same size on screen while focused.
+              const fontSize = focus
+                ? (chosen ? 18 : 12) / view.k
+                : (isBand ? 10 : 8) / Math.max(1, view.k * 0.7);
               return (
-                <g key={node.id} {...nodeProps(node)}>
-                  <circle cx={node.x} cy={node.y} r={r + 4} fill="transparent" />
-                  {chosen && <circle cx={node.x} cy={node.y} r={r + 5} fill={CATEGORY_COLORS[categoryOf(node)]} opacity={0.3} />}
-                  <circle cx={node.x} cy={node.y} r={r} fill={CATEGORY_COLORS[categoryOf(node)]} />
+                <g
+                  key={node.id}
+                  {...nodeProps(node)}
+                  style={{ transform: `translate(${place?.x ?? node.x}px, ${place?.y ?? node.y}px)` }}
+                >
+                  <circle r={r + 4} fill="transparent" />
+                  <circle r={r} fill={CATEGORY_COLORS[categoryOf(node)]} />
                   <title>{node.name}</title>
                   {showName && (
                     <text
-                      x={node.x}
-                      y={node.y - r - 4}
+                      y={chosen ? r + fontSize + 2 : place ? r + fontSize : -r - 4}
                       textAnchor="middle"
-                      fontSize={(chosen ? 13 : isBand ? 10 : 8) / Math.max(1, view.k * 0.7)}
-                      fontWeight={isBand ? 600 : 400}
+                      fontSize={fontSize}
+                      fontWeight={chosen || (isBand && !focus) ? 600 : 400}
                       fill={active ? "#ffffff" : "#d4d4d4"}
                       stroke="#0a0a0a"
-                      strokeWidth={2.5}
+                      strokeWidth={fontSize / 4}
                       paintOrder="stroke"
                     >
                       {node.name}

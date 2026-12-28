@@ -109,3 +109,16 @@
 @media (prefers-reduced-motion: reduce) {
   .graph-intro { animation: none; }
 }
+
+/* Lines to a focused node's connections appear once the dots have mostly arrived. */
+.focus-links {
+  animation: focus-links 0.2s ease-out 0.15s backwards;
+}
+
+@keyframes focus-links {
+  from { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .focus-links { animation: none; }
+}

@@ -68,3 +68,14 @@ export function litNodes({ search, selected, category, role }: Focus): Set<strin
   }
   return null;
 }
+
+/** The earliest year mentioned in a band's notes, or null. Not necessarily its founding year. */
+export const BAND_YEARS = new Map(
+  BANDS.map((band) => {
+    const text = rows.filter((r) => r.band === band).map((r) => r.context).join(" ");
+    const years = (text.match(/19\d\d/g) ?? []).map(Number);
+    const decade = text.match(/(?:Década del|Música del) (\d\d)/);
+    if (decade) years.push(1900 + Number(decade[1]));
+    return [band, years.length ? Math.min(...years) : null];
+  })
+);

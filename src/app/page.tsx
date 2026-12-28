@@ -2,7 +2,7 @@
 
 import { useState, lazy, Suspense } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Eye, Waypoints } from "lucide-react";
+import { CalendarDays, Eye, Waypoints } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -11,6 +11,7 @@ import {
   BANDS,
   CATEGORY_COLORS,
   MEMBERS,
+  bandsOf,
   ROLES,
   categoryOfMember,
   litNodes,
@@ -22,15 +23,17 @@ import CablesBackground from "@/components/CablesBackground";
 import { bandColor, bandHue } from "@/lib/colors";
 
 import NetworkGraph from "@/components/NetworkGraph";
+import Timeline from "@/components/Timeline";
 const DetailPanel = lazy(() => import("@/components/DetailPanel"));
 
-type View = "graph" | "cards";
+type View = "map" | "timeline" | "cards";
 
 export default function Home() {
   const [search, setSearch] = useState("");
-  const [selectedBand, setSelectedBand] = useState<string | null>(null);
-  const [view, setView] = useState<View>("graph");
-  const [graphSelected, setGraphSelected] = useState<SelectedNode | null>(null);
+  const [view, setView] = useState<View>("map");
+  // One selection, shared by every view.
+  const [selected, setSelected] = useState<SelectedNode | null>(null);
+  const selectedBand = selected?.type === "band" ? selected.id : null;
   const [openFilter, setOpenFilter] = useState<"name" | "role" | null>(null);
   const [role, setRole] = useState<string | null>(null);
   const [category, setCategory] = useState<Category | null>(null);
@@ -39,7 +42,11 @@ export default function Home() {
 
   const filtered = DATA.filter((d) => {
     const canonicalBand = normalizeBandName(d.band).name;
-    const matchesBand = selectedBand ? canonicalBand === selectedBand : true;
+    const matchesBand = !selected
+      ? true
+      : selected.type === "band"
+        ? canonicalBand === selected.id
+        : !!bandsOf.get(selected.id)?.includes(canonicalBand);
     const matchesSearch =
       search === "" ||
       d.member.toLowerCase().includes(search.toLowerCase()) ||
@@ -50,7 +57,6 @@ export default function Home() {
   });
 
   const groupedByBand = bands
-    .filter((b) => !selectedBand || b === selectedBand)
     .map((band) => {
       const bandRows = filtered.filter((d) => normalizeBandName(d.band).name === band);
       const memberMap = new Map<string, { role: string; note: string | null }>();
@@ -68,10 +74,13 @@ export default function Home() {
     })
     .filter((g) => g.memberMap.size > 0);
 
-  const handleBandFilter = (band: string | null) => {
-    setSelectedBand(band === selectedBand ? null : band);
-    setGraphSelected(band && band !== selectedBand ? { type: "band", id: band } : null);
+  const select = (node: SelectedNode | null) => {
+    setSelected(node);
+    if (node) setSearch("");
   };
+
+  const toggleBand = (band: string) =>
+    select(band === selectedBand ? null : { type: "band", id: band });
 
   const multiCount = MEMBERS.filter((m) => categoryOfMember(m) === "multi").length;
 
@@ -81,7 +90,7 @@ export default function Home() {
     { id: "multi", label: "In several bands", total: multiCount },
   ];
 
-  const lit = litNodes({ search, selected: graphSelected, category, role });
+  const lit = litNodes({ search, selected, category, role });
   const litCount = (id: Category) =>
     [...(lit ?? [])].filter((node) => {
       const [type, name] = node.split("::");
@@ -91,8 +100,7 @@ export default function Home() {
   const clearFocus = () => {
     setCategory(null);
     setRole(null);
-    setSelectedBand(null);
-    setGraphSelected(null);
+    setSelected(null);
   };
 
   const toggleCategory = (id: Category) => {
@@ -104,7 +112,7 @@ export default function Home() {
 
   const options =
     openFilter === "name"
-      ? bands.map((b) => ({ value: b, count: null, active: selectedBand === b, pick: () => { setRole(null); handleBandFilter(b); } }))
+      ? bands.map((b) => ({ value: b, count: null, active: selectedBand === b, pick: () => { setRole(null); toggleBand(b); } }))
       : openFilter === "role"
         ? ROLES.map(([r, who]) => ({
             value: r,
@@ -118,7 +126,7 @@ export default function Home() {
     <main className="h-screen relative overflow-hidden bg-background">
       <CablesBackground
         hue={selectedBand ? bandHue(selectedBand) / 360 : 0.6}
-        energy={selectedBand || graphSelected ? 1 : 0}
+        energy={selected ? 1 : 0}
       />
 
       {/* ── Title, categories and search ────────────────────────────────── */}
@@ -163,9 +171,14 @@ export default function Home() {
           placeholder="Search…"
           aria-label="Search"
           value={search}
-          onChange={(e) => { setSearch(e.target.value); setGraphSelected(null); }}
+          onChange={(e) => { setSearch(e.target.value); setSelected(null); }}
           className="ml-4 mt-2 h-8 w-48 shrink-0 bg-card text-sm"
         />
+        {selected && view === "map" && (
+          <button onClick={() => select(null)} className="ml-4 rounded-full bg-white px-3 py-1 text-sm text-black">
+            ← Whole map
+          </button>
+        )}
         {options.length > 0 && (
           <ul className="ml-8 min-h-0 space-y-1 overflow-y-auto pr-2">
             {options.map(({ value, count, active, pick }) => (
@@ -187,7 +200,7 @@ export default function Home() {
 
       {/* ── View switch ─────────────────────────────────────────────────── */}
       <div className="absolute left-1/2 top-3 z-20 flex -translate-x-1/2 rounded-full bg-neutral-600/80 text-sm">
-        {([["graph", "Graph", Waypoints], ["cards", "Cards", Eye]] as const).map(([id, label, Icon]) => (
+        {([["map", "Map", Waypoints], ["timeline", "Timeline", CalendarDays], ["cards", "Cards", Eye]] as const).map(([id, label, Icon]) => (
           <button
             key={id}
             aria-pressed={view === id}
@@ -200,59 +213,48 @@ export default function Home() {
       </div>
 
       {/* ── Main content ──────────────────────────────────────────────────── */}
-          <AnimatePresence mode="wait">
-            {view === "graph" ? (
-              <motion.div
-                key="graph"
-                className="absolute inset-0"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.2 }}
-              >
-                <NetworkGraph
-                  highlight={search || undefined}
-                  category={category}
-                  role={role}
-                  selected={graphSelected}
-                  onSelect={(node) => {
-                    setGraphSelected(node);
-                    if (node?.type === "band") setSelectedBand(node.id);
-                    else if (!node) setSelectedBand(null);
-                  }}
-                />
+      {/* The map stays mounted, so it keeps its zoom and plays its intro only once. */}
+      <div
+        className={`absolute inset-0 transition-[opacity,visibility] duration-150 ${view === "map" ? "" : "invisible opacity-0"}`}
+      >
+        <NetworkGraph
+          highlight={search || undefined}
+          category={category}
+          role={role}
+          selected={selected}
+          onSelect={select}
+        />
+      </div>
 
-                <AnimatePresence>
-                  {graphSelected && (
-                    <Suspense fallback={null}>
-                      <DetailPanel
-                        selected={graphSelected}
-                        onClose={() => { setGraphSelected(null); setSelectedBand(null); }}
-                        onSelect={(node) => {
-                          setGraphSelected(node);
-                          if (node.type === "band") setSelectedBand(node.id);
-                        }}
-                      />
-                    </Suspense>
-                  )}
-                </AnimatePresence>
-              </motion.div>
-            ) : (
-              <motion.div
-                key="cards"
-                className="absolute inset-0 overflow-y-auto p-6 pt-16 pl-64"
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8 }}
-                transition={{ duration: 0.2 }}
-              >
+      <AnimatePresence>
+        {view === "timeline" && (
+          <motion.div
+            key="timeline"
+            className={`absolute inset-y-0 left-64 overflow-x-auto pt-16 ${selected ? "right-0 min-[900px]:right-[29rem]" : "right-0"}`}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.15 }}
+          >
+            <Timeline selected={selected} lit={lit} onSelect={select} />
+          </motion.div>
+        )}
+        {view === "cards" && (
+          <motion.div
+            key="cards"
+            className="absolute inset-0 overflow-y-auto p-6 pt-16 pl-64"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.15 }}
+          >
                 <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3 max-w-5xl mx-auto">
                   {groupedByBand.map(({ band, memberMap, context }) => (
                     <Card
                       key={band}
                       className="cursor-pointer bg-card/70 backdrop-blur border-t-2 transition-transform hover:-translate-y-1 hover:shadow-xl"
                       style={{ borderTopColor: bandColor(band) }}
-                      onClick={() => handleBandFilter(band)}
+                      onClick={() => toggleBand(band)}
                     >
                       <CardHeader className="pb-3">
                         <CardTitle className="text-lg">{band}</CardTitle>
@@ -283,9 +285,17 @@ export default function Home() {
                     </p>
                   )}
                 </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {selected && view !== "cards" && (
+          <Suspense fallback={null}>
+            <DetailPanel selected={selected} onClose={() => select(null)} onSelect={select} />
+          </Suspense>
+        )}
+      </AnimatePresence>
     </main>
   );
 }
