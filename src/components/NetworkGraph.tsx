@@ -2,21 +2,24 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DATA, normalizeBandName } from "@/lib/data";
+import {
+  CATEGORY_COLORS,
+  categoryOfMember,
+  litNodes,
+  membersOf,
+  type Category,
+  type SelectedNode,
+} from "@/lib/graph";
 import { forceCollide, forceLink, forceManyBody, forceSimulation, forceX, forceY } from "d3";
 
-export type SelectedNode = { type: "band" | "member"; id: string };
-export type Category = "band" | "member" | "multi";
-
-export const CATEGORY_COLORS: Record<Category, string> = {
-  band: "#2f7bff",
-  member: "#c84bf7",
-  multi: "#ffd43b",
-};
+export type { SelectedNode };
 
 interface Props {
   highlight?: string;
   /** Lights up every node of one category when nothing else is selected. */
   category?: Category | null;
+  /** Lights up the musicians with this role. */
+  role?: string | null;
   selected?: SelectedNode | null;
   onSelect?: (node: SelectedNode | null) => void;
 }
@@ -37,7 +40,13 @@ interface LinkDatum {
 }
 
 const categoryOf = (n: NodeDatum): Category =>
-  n.type === "band" ? "band" : n.bands.length > 1 ? "multi" : "member";
+  n.type === "band" ? "band" : categoryOfMember(n.name);
+
+/** Size carries importance: large bands first, then musicians who connect bands. */
+const radiusOf = (n: NodeDatum) =>
+  n.type === "band"
+    ? 4 + Math.sqrt(membersOf.get(n.name)?.length ?? 1) * 2.2
+    : n.bands.length > 1 ? 3 + n.bands.length * 0.7 : 2.8;
 
 function buildGraphData() {
   const bands = [...new Set(DATA.map((d) => normalizeBandName(d.band).name))];
@@ -85,7 +94,7 @@ function buildGraphData() {
   forceSimulation(nodes)
     .force("link", forceLink<NodeDatum, LinkDatum>(links.map((l) => ({ ...l }))).distance(34).strength(0.7))
     .force("charge", forceManyBody().strength(-110).distanceMax(320))
-    .force("collide", forceCollide<NodeDatum>((n) => (n.type === "band" ? 18 : 6)))
+    .force("collide", forceCollide<NodeDatum>((n) => radiusOf(n) + 3))
     .force("x", forceX(0).strength(0.07))
     .force("y", forceY(0).strength(0.11))
     .stop()
@@ -94,7 +103,7 @@ function buildGraphData() {
   return { nodes, links };
 }
 
-export default function NetworkGraph({ highlight, category, selected, onSelect }: Props) {
+export default function NetworkGraph({ highlight, category, role, selected, onSelect }: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
   const draggedRef = useRef(false);
   const zoomRef = useRef<(factor: number) => void>(() => {});
@@ -164,21 +173,13 @@ export default function NetworkGraph({ highlight, category, selected, onSelect }
     };
   }, [nodes]);
 
-  // Nodes to keep lit for the current search or selection; null means all of them.
+  // Hovering previews a node's connections when nothing else is focused.
   const lit = useMemo(() => {
-    const hl = highlight?.toLowerCase();
-    if (hl) return new Set(nodes.filter((n) => n.name.toLowerCase().includes(hl)).map((n) => n.id));
-    const id = selected ? `${selected.type}::${selected.id}` : hovered;
-    if (!id) {
-      return category ? new Set(nodes.filter((n) => categoryOf(n) === category).map((n) => n.id)) : null;
-    }
-    const set = new Set([id]);
-    links.forEach(({ source, target }) => {
-      if (source.id === id) set.add(target.id);
-      if (target.id === id) set.add(source.id);
-    });
-    return set;
-  }, [highlight, category, selected, hovered, nodes, links]);
+    const focused = litNodes({ search: highlight, selected, category, role });
+    if (focused || !hovered) return focused;
+    const [type, name] = hovered.split("::");
+    return litNodes({ selected: { type: type as SelectedNode["type"], id: name } });
+  }, [highlight, category, role, selected, hovered]);
 
   const select = (node: NodeDatum) => {
     if (draggedRef.current) return;
@@ -190,7 +191,7 @@ export default function NetworkGraph({ highlight, category, selected, onSelect }
     onClick: (e: React.MouseEvent) => { e.stopPropagation(); select(node); },
     onPointerEnter: () => setHovered(node.id),
     onPointerLeave: () => setHovered(null),
-    opacity: !lit || lit.has(node.id) ? 1 : 0.15,
+    opacity: !lit || lit.has(node.id) ? 1 : 0.14,
     className: "cursor-pointer transition-opacity duration-300",
   });
 
@@ -212,22 +213,26 @@ export default function NetworkGraph({ highlight, category, selected, onSelect }
                   y1={source.y}
                   x2={target.x}
                   y2={target.y}
-                  stroke={on ? "#d4d4d4" : "#3a3a3a"}
-                  strokeWidth={0.7}
-                  opacity={lit && !on ? 0.25 : 1}
+                  stroke={on ? "#e5e5e5" : "#2c2c2c"}
+                  strokeWidth={on ? 1 : 0.7}
+                  opacity={lit && !on ? 0.2 : 1}
                 />
               );
             })}
 
             {nodes.map((node) => {
               const isBand = node.type === "band";
-              const r = isBand ? 7 : 3.5;
+              const r = radiusOf(node);
               const active = lit?.has(node.id);
-              // Band names show at rest; musician names only when picked out.
-              const showName = lit ? active && (isBand || lit.size < 40) : isBand;
+              const chosen = selected?.type === node.type && selected.id === node.name;
+              // At rest only the larger bands are named; zooming in names the rest.
+              const showName = lit
+                ? active && (isBand || lit.size < 30)
+                : isBand && ((membersOf.get(node.name)?.length ?? 0) >= 9 || view.k > 1.6);
               return (
                 <g key={node.id} {...nodeProps(node)}>
                   <circle cx={node.x} cy={node.y} r={r + 4} fill="transparent" />
+                  {chosen && <circle cx={node.x} cy={node.y} r={r + 5} fill={CATEGORY_COLORS[categoryOf(node)]} opacity={0.3} />}
                   <circle cx={node.x} cy={node.y} r={r} fill={CATEGORY_COLORS[categoryOf(node)]} />
                   <title>{node.name}</title>
                   {showName && (
@@ -235,8 +240,9 @@ export default function NetworkGraph({ highlight, category, selected, onSelect }
                       x={node.x}
                       y={node.y - r - 4}
                       textAnchor="middle"
-                      fontSize={isBand ? 8 : 6.5}
-                      fill={active ? "#ffffff" : "#a3a3a3"}
+                      fontSize={(chosen ? 13 : isBand ? 10 : 8) / Math.max(1, view.k * 0.7)}
+                      fontWeight={isBand ? 600 : 400}
+                      fill={active ? "#ffffff" : "#d4d4d4"}
                       stroke="#0a0a0a"
                       strokeWidth={2.5}
                       paintOrder="stroke"

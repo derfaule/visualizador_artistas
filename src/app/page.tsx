@@ -7,7 +7,17 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { DATA, normalizeBandName } from "@/lib/data";
-import { CATEGORY_COLORS, type Category, type SelectedNode } from "@/components/NetworkGraph";
+import {
+  BANDS,
+  CATEGORY_COLORS,
+  MEMBERS,
+  ROLES,
+  categoryOfMember,
+  litNodes,
+  splitRoles,
+  type Category,
+  type SelectedNode,
+} from "@/lib/graph";
 import CablesBackground from "@/components/CablesBackground";
 import { bandColor, bandHue } from "@/lib/colors";
 
@@ -21,10 +31,11 @@ export default function Home() {
   const [selectedBand, setSelectedBand] = useState<string | null>(null);
   const [view, setView] = useState<View>("graph");
   const [graphSelected, setGraphSelected] = useState<SelectedNode | null>(null);
-  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [openFilter, setOpenFilter] = useState<"name" | "role" | null>(null);
+  const [role, setRole] = useState<string | null>(null);
   const [category, setCategory] = useState<Category | null>(null);
 
-  const bands = [...new Set(DATA.map((d) => normalizeBandName(d.band).name))];
+  const bands = BANDS;
 
   const filtered = DATA.filter((d) => {
     const canonicalBand = normalizeBandName(d.band).name;
@@ -34,7 +45,8 @@ export default function Home() {
       d.member.toLowerCase().includes(search.toLowerCase()) ||
       d.role.toLowerCase().includes(search.toLowerCase()) ||
       canonicalBand.toLowerCase().includes(search.toLowerCase());
-    return matchesBand && matchesSearch;
+    const matchesRole = role ? splitRoles(d.role).includes(role) : true;
+    return matchesBand && matchesSearch && matchesRole;
   });
 
   const groupedByBand = bands
@@ -61,26 +73,46 @@ export default function Home() {
     setGraphSelected(band && band !== selectedBand ? { type: "band", id: band } : null);
   };
 
-  const memberBands = new Map<string, Set<string>>();
-  DATA.forEach((d) => {
-    const set = memberBands.get(d.member) ?? new Set<string>();
-    memberBands.set(d.member, set.add(normalizeBandName(d.band).name));
-  });
-  const multiCount = [...memberBands.values()].filter((set) => set.size > 1).length;
+  const multiCount = MEMBERS.filter((m) => categoryOfMember(m) === "multi").length;
 
-  const chips: { id: Category; label: string; count: number }[] = [
-    { id: "band", label: "Bands", count: bands.length },
-    { id: "member", label: "Musicians", count: memberBands.size - multiCount },
-    { id: "multi", label: "In several bands", count: multiCount },
+  const chips: { id: Category; label: string; total: number; filter?: "name" | "role"; filterLabel?: string }[] = [
+    { id: "band", label: "Bands", total: BANDS.length, filter: "name", filterLabel: "Name" },
+    { id: "member", label: "Musicians", total: MEMBERS.length - multiCount, filter: "role", filterLabel: "Instrument / role" },
+    { id: "multi", label: "In several bands", total: multiCount },
   ];
 
-  const toggleCategory = (id: Category) => {
-    const next = category === id ? null : id;
-    setCategory(next);
-    setFiltersOpen(next === "band");
+  const lit = litNodes({ search, selected: graphSelected, category, role });
+  const litCount = (id: Category) =>
+    [...(lit ?? [])].filter((node) => {
+      const [type, name] = node.split("::");
+      return (type === "band" ? "band" : categoryOfMember(name)) === id;
+    }).length;
+
+  const clearFocus = () => {
+    setCategory(null);
+    setRole(null);
     setSelectedBand(null);
     setGraphSelected(null);
   };
+
+  const toggleCategory = (id: Category) => {
+    const next = category === id ? null : id;
+    clearFocus();
+    setCategory(next);
+    setOpenFilter(null);
+  };
+
+  const options =
+    openFilter === "name"
+      ? bands.map((b) => ({ value: b, count: null, active: selectedBand === b, pick: () => { setRole(null); handleBandFilter(b); } }))
+      : openFilter === "role"
+        ? ROLES.map(([r, who]) => ({
+            value: r,
+            count: who.size,
+            active: role === r,
+            pick: () => { const next = role === r ? null : r; clearFocus(); setRole(next); },
+          }))
+        : [];
 
   return (
     <main className="h-screen relative overflow-hidden bg-background">
@@ -90,23 +122,43 @@ export default function Home() {
       />
 
       {/* ── Title, categories and search ────────────────────────────────── */}
-      <div className="absolute left-3 top-3 z-20 flex max-h-[calc(100%-1.5rem)] w-56 flex-col items-start gap-0.5">
+      <div className="absolute left-3 top-3 z-20 flex max-h-[calc(100%-1.5rem)] w-60 flex-col items-start gap-1">
         <h1 className="whitespace-nowrap rounded-sm bg-white px-1.5 py-0.5 text-base font-medium text-black">
           Visualizador de Artistas
         </h1>
-        {chips.map(({ id, label, count }) => (
-          <button
-            key={id}
-            aria-pressed={category === id}
-            onClick={() => toggleCategory(id)}
-            className={`ml-4 flex items-center gap-2 transition-opacity ${category && category !== id ? "opacity-40" : ""}`}
-          >
-            <span className="rounded-sm px-1.5 py-0.5 text-base text-black" style={{ background: CATEGORY_COLORS[id] }}>
-              {label}
-            </span>
-            <span className="text-sm text-muted-foreground">[ {count} ]</span>
-          </button>
-        ))}
+        {chips.map(({ id, label, total, filter, filterLabel }) => {
+          const count = litCount(id);
+          const dimmed = lit !== null && count === 0;
+          const open = filter && (category === id || openFilter === filter);
+          return (
+            <div key={id} className="ml-4 flex flex-col items-start gap-1">
+              <button
+                aria-pressed={category === id}
+                onClick={() => toggleCategory(id)}
+                className="flex items-center gap-2"
+              >
+                <span
+                  className={`rounded-sm px-1.5 py-0.5 text-base text-black transition-opacity ${dimmed ? "opacity-30" : ""}`}
+                  style={{ background: CATEGORY_COLORS[id] }}
+                >
+                  {label}
+                </span>
+                <span className="text-sm text-muted-foreground">
+                  [ {lit ? `${count} / ${total}` : total} ]
+                </span>
+              </button>
+              {open && (
+                <button
+                  aria-expanded={openFilter === filter}
+                  onClick={() => setOpenFilter(openFilter === filter ? null : filter)}
+                  className={`ml-4 rounded-sm px-1.5 py-0.5 ${openFilter === filter ? "bg-white text-black" : "bg-neutral-600 text-white"}`}
+                >
+                  {filterLabel}
+                </button>
+              )}
+            </div>
+          );
+        })}
         <Input
           placeholder="Search…"
           aria-label="Search"
@@ -114,19 +166,22 @@ export default function Home() {
           onChange={(e) => { setSearch(e.target.value); setGraphSelected(null); }}
           className="ml-4 mt-2 h-8 w-48 shrink-0 bg-card text-sm"
         />
-        {filtersOpen && (
-          <div className="ml-4 min-h-0 w-48 overflow-y-auto rounded-md border bg-card py-1">
-            {bands.map((band) => (
-              <button
-                key={band}
-                className={`block w-full truncate px-3 py-1 text-left text-sm hover:bg-accent ${selectedBand === band ? "bg-accent font-semibold" : ""}`}
-                onClick={() => handleBandFilter(band)}
-                title={band}
-              >
-                {band}
-              </button>
+        {options.length > 0 && (
+          <ul className="ml-8 min-h-0 space-y-1 overflow-y-auto pr-2">
+            {options.map(({ value, count, active, pick }) => (
+              <li key={value}>
+                <button
+                  onClick={pick}
+                  aria-pressed={active}
+                  title={value}
+                  className={`max-w-48 truncate rounded-sm px-1.5 py-0.5 text-left text-sm ${active ? "bg-white text-black" : "bg-neutral-800 text-neutral-200 hover:bg-neutral-600"}`}
+                >
+                  {value}
+                  {count !== null && <span className="ml-2 opacity-60">{count}</span>}
+                </button>
+              </li>
             ))}
-          </div>
+          </ul>
         )}
       </div>
 
@@ -158,6 +213,7 @@ export default function Home() {
                 <NetworkGraph
                   highlight={search || undefined}
                   category={category}
+                  role={role}
                   selected={graphSelected}
                   onSelect={(node) => {
                     setGraphSelected(node);
