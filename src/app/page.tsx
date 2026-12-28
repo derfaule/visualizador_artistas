@@ -2,60 +2,61 @@
 
 import { useState, lazy, Suspense } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { ChevronDown } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { CalendarDays, Eye, Waypoints } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { DATA, normalizeBandName } from "@/lib/data";
-import type { SelectedNode } from "@/components/NetworkGraph";
+import {
+  BANDS,
+  CATEGORY_COLORS,
+  MEMBERS,
+  bandsOf,
+  ROLES,
+  categoryOfMember,
+  litNodes,
+  splitRoles,
+  type Category,
+  type SelectedNode,
+} from "@/lib/graph";
+import CablesBackground from "@/components/CablesBackground";
+import { bandColor, bandHue } from "@/lib/colors";
 
-const NetworkGraph = lazy(() => import("@/components/NetworkGraph"));
+import NetworkGraph from "@/components/NetworkGraph";
+import Timeline from "@/components/Timeline";
 const DetailPanel = lazy(() => import("@/components/DetailPanel"));
 
-const BAND_COLORS: Record<string, string> = {
-  "Lira Unión": "bg-indigo-100 text-indigo-800 border-indigo-200",
-  "Jazz Nicolás": "bg-blue-100 text-blue-800 border-blue-200",
-  "Orquesta de Jorge Marín Vieco": "bg-cyan-100 text-cyan-800 border-cyan-200",
-  "Orquesta Tropical": "bg-orange-100 text-orange-800 border-orange-200",
-  "Orquesta Swing Stars": "bg-purple-100 text-purple-800 border-purple-200",
-  "Orquesta Rítmica": "bg-teal-100 text-teal-800 border-teal-200",
-  "Los Estudiantes": "bg-lime-100 text-lime-800 border-lime-200",
-  "Orquesta Medellín": "bg-red-100 text-red-800 border-red-200",
-  "Los Ases del Ritmo": "bg-green-100 text-green-800 border-green-200",
-  "Los Caballeros del Ritmo": "bg-yellow-100 text-yellow-800 border-yellow-200",
-  "Orquesta Sonolux": "bg-pink-100 text-pink-800 border-pink-200",
-  "Los Ídolos": "bg-fuchsia-100 text-fuchsia-800 border-fuchsia-200",
-  "Sexteto Miramar": "bg-rose-100 text-rose-800 border-rose-200",
-  "Los Corraleros de Majagual": "bg-amber-100 text-amber-800 border-amber-200",
-  "El Combo de las Estrellas": "bg-sky-100 text-sky-800 border-sky-200",
-  "Los Diplomáticos": "bg-violet-100 text-violet-800 border-violet-200",
-};
-
-type View = "graph" | "cards";
+type View = "map" | "timeline" | "cards";
 
 export default function Home() {
   const [search, setSearch] = useState("");
-  const [selectedBand, setSelectedBand] = useState<string | null>(null);
-  const [view, setView] = useState<View>("graph");
-  const [graphSelected, setGraphSelected] = useState<SelectedNode | null>(null);
-  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [view, setView] = useState<View>("map");
+  // One selection, shared by every view.
+  const [selected, setSelected] = useState<SelectedNode | null>(null);
+  const selectedBand = selected?.type === "band" ? selected.id : null;
+  const [openFilter, setOpenFilter] = useState<"name" | "role" | null>(null);
+  const [role, setRole] = useState<string | null>(null);
+  const [category, setCategory] = useState<Category | null>(null);
 
-  const bands = [...new Set(DATA.map((d) => normalizeBandName(d.band).name))];
+  const bands = BANDS;
 
   const filtered = DATA.filter((d) => {
     const canonicalBand = normalizeBandName(d.band).name;
-    const matchesBand = selectedBand ? canonicalBand === selectedBand : true;
+    const matchesBand = !selected
+      ? true
+      : selected.type === "band"
+        ? canonicalBand === selected.id
+        : !!bandsOf.get(selected.id)?.includes(canonicalBand);
     const matchesSearch =
       search === "" ||
       d.member.toLowerCase().includes(search.toLowerCase()) ||
       d.role.toLowerCase().includes(search.toLowerCase()) ||
       canonicalBand.toLowerCase().includes(search.toLowerCase());
-    return matchesBand && matchesSearch;
+    const matchesRole = role ? splitRoles(d.role).includes(role) : true;
+    return matchesBand && matchesSearch && matchesRole;
   });
 
   const groupedByBand = bands
-    .filter((b) => !selectedBand || b === selectedBand)
     .map((band) => {
       const bandRows = filtered.filter((d) => normalizeBandName(d.band).name === band);
       const memberMap = new Map<string, { role: string; note: string | null }>();
@@ -73,140 +74,190 @@ export default function Home() {
     })
     .filter((g) => g.memberMap.size > 0);
 
-  const handleBandFilter = (band: string | null) => {
-    setSelectedBand(band === selectedBand ? null : band);
-    setGraphSelected(band && band !== selectedBand ? { type: "band", id: band } : null);
+  const select = (node: SelectedNode | null) => {
+    setSelected(node);
+    if (node) setSearch("");
   };
 
+  const toggleBand = (band: string) =>
+    select(band === selectedBand ? null : { type: "band", id: band });
+
+  const multiCount = MEMBERS.filter((m) => categoryOfMember(m) === "multi").length;
+
+  const chips: { id: Category; label: string; total: number; filter?: "name" | "role"; filterLabel?: string }[] = [
+    { id: "band", label: "Bands", total: BANDS.length, filter: "name", filterLabel: "Name" },
+    { id: "member", label: "Musicians", total: MEMBERS.length - multiCount, filter: "role", filterLabel: "Instrument / role" },
+    { id: "multi", label: "In several bands", total: multiCount },
+  ];
+
+  const lit = litNodes({ search, selected, category, role });
+  const litCount = (id: Category) =>
+    [...(lit ?? [])].filter((node) => {
+      const [type, name] = node.split("::");
+      return (type === "band" ? "band" : categoryOfMember(name)) === id;
+    }).length;
+
+  const clearFocus = () => {
+    setCategory(null);
+    setRole(null);
+    setSelected(null);
+  };
+
+  const toggleCategory = (id: Category) => {
+    const next = category === id ? null : id;
+    clearFocus();
+    setCategory(next);
+    setOpenFilter(null);
+  };
+
+  const options =
+    openFilter === "name"
+      ? bands.map((b) => ({ value: b, count: null, active: selectedBand === b, pick: () => { setRole(null); toggleBand(b); } }))
+      : openFilter === "role"
+        ? ROLES.map(([r, who]) => ({
+            value: r,
+            count: who.size,
+            active: role === r,
+            pick: () => { const next = role === r ? null : r; clearFocus(); setRole(next); },
+          }))
+        : [];
+
   return (
-    <main className="h-screen bg-background flex flex-col overflow-hidden">
-      {/* Header */}
-      <div className="border-b px-6 py-4 flex flex-col gap-4 md:flex-row md:items-center md:justify-between shrink-0">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Visualizador de Artistas</h1>
-          <p className="text-muted-foreground text-sm">Colombian music bands · members · instruments</p>
-        </div>
-        <div className="flex gap-2">
-          <Button variant={view === "graph" ? "default" : "outline"} size="sm" onClick={() => setView("graph")}>
-            Network Graph
-          </Button>
-          <Button variant={view === "cards" ? "default" : "outline"} size="sm" onClick={() => setView("cards")}>
-            Cards
-          </Button>
-        </div>
+    <main className="h-screen relative overflow-hidden bg-background">
+      <CablesBackground
+        hue={selectedBand ? bandHue(selectedBand) / 360 : 0.6}
+        energy={selected ? 1 : 0}
+      />
+
+      {/* ── Title, categories and search ────────────────────────────────── */}
+      <div className="absolute left-3 top-3 z-20 flex max-h-[calc(100%-1.5rem)] w-60 flex-col items-start gap-1">
+        <h1 className="whitespace-nowrap rounded-sm bg-white px-1.5 py-0.5 text-base font-medium text-black">
+          Visualizador de Artistas
+        </h1>
+        {chips.map(({ id, label, total, filter, filterLabel }) => {
+          const count = litCount(id);
+          const dimmed = lit !== null && count === 0;
+          const open = filter && (category === id || openFilter === filter);
+          return (
+            <div key={id} className="ml-4 flex flex-col items-start gap-1">
+              <button
+                aria-pressed={category === id}
+                onClick={() => toggleCategory(id)}
+                className="flex items-center gap-2"
+              >
+                <span
+                  className={`rounded-sm px-1.5 py-0.5 text-base text-black transition-opacity ${dimmed ? "opacity-30" : ""}`}
+                  style={{ background: CATEGORY_COLORS[id] }}
+                >
+                  {label}
+                </span>
+                <span className="text-sm text-muted-foreground">
+                  [ {lit ? `${count} / ${total}` : total} ]
+                </span>
+              </button>
+              {open && (
+                <button
+                  aria-expanded={openFilter === filter}
+                  onClick={() => setOpenFilter(openFilter === filter ? null : filter)}
+                  className={`ml-4 rounded-sm px-1.5 py-0.5 ${openFilter === filter ? "bg-white text-black" : "bg-neutral-600 text-white"}`}
+                >
+                  {filterLabel}
+                </button>
+              )}
+            </div>
+          );
+        })}
+        <Input
+          placeholder="Search…"
+          aria-label="Search"
+          value={search}
+          onChange={(e) => { setSearch(e.target.value); setSelected(null); }}
+          className="ml-4 mt-2 h-8 w-48 shrink-0 bg-card text-sm"
+        />
+        {selected && view === "map" && (
+          <button onClick={() => select(null)} className="ml-4 rounded-full bg-white px-3 py-1 text-sm text-black">
+            ← Whole map
+          </button>
+        )}
+        {options.length > 0 && (
+          <ul className="ml-8 min-h-0 space-y-1 overflow-y-auto pr-2">
+            {options.map(({ value, count, active, pick }) => (
+              <li key={value}>
+                <button
+                  onClick={pick}
+                  aria-pressed={active}
+                  title={value}
+                  className={`max-w-48 truncate rounded-sm px-1.5 py-0.5 text-left text-sm ${active ? "bg-white text-black" : "bg-neutral-800 text-neutral-200 hover:bg-neutral-600"}`}
+                >
+                  {value}
+                  {count !== null && <span className="ml-2 opacity-60">{count}</span>}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
 
-      {/* Body row */}
-      <div className="flex flex-1 min-h-0 overflow-hidden">
-
-        {/* ── Left sidebar ─────────────────────────────────────────────────── */}
-        <aside className="w-52 shrink-0 border-r flex flex-col bg-background">
-          {/* Search – always visible */}
-          <div className="p-3 border-b">
-            <Input
-              placeholder="Search…"
-              value={search}
-              onChange={(e) => { setSearch(e.target.value); setGraphSelected(null); }}
-              className="h-8 text-sm"
-            />
-          </div>
-
-          {/* Bands toggle */}
+      {/* ── View switch ─────────────────────────────────────────────────── */}
+      <div className="absolute left-1/2 top-3 z-20 flex -translate-x-1/2 rounded-full bg-neutral-600/80 text-sm">
+        {([["map", "Map", Waypoints], ["timeline", "Timeline", CalendarDays], ["cards", "Cards", Eye]] as const).map(([id, label, Icon]) => (
           <button
-            className="flex items-center justify-between px-3 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground hover:text-foreground hover:bg-accent transition-colors border-b"
-            onClick={() => setFiltersOpen((v) => !v)}
+            key={id}
+            aria-pressed={view === id}
+            onClick={() => setView(id)}
+            className={`flex items-center gap-1.5 rounded-full px-3 py-1 ${view === id ? "bg-white text-black" : "text-white"}`}
           >
-            Bands
-            <ChevronDown
-              className="w-3.5 h-3.5 transition-transform duration-200"
-              style={{ transform: filtersOpen ? "rotate(180deg)" : "rotate(0deg)" }}
-            />
+            <Icon className="h-3.5 w-3.5" /> {label}
           </button>
+        ))}
+      </div>
 
-          {/* Band list – collapsed by default */}
-          {filtersOpen && (
-            <div className="overflow-y-auto flex-1 py-1">
-              <button
-                className={`w-full text-left px-3 py-1.5 text-sm hover:bg-accent transition-colors ${selectedBand === null ? "font-semibold text-primary" : "text-foreground"}`}
-                onClick={() => { setSelectedBand(null); setGraphSelected(null); }}
-              >
-                All bands
-              </button>
-              {bands.map((band) => (
-                <button
-                  key={band}
-                  className={`w-full text-left px-3 py-1.5 text-sm hover:bg-accent transition-colors truncate ${selectedBand === band ? "font-semibold text-primary bg-accent/50" : "text-foreground"}`}
-                  onClick={() => handleBandFilter(band)}
-                  title={band}
-                >
-                  {band}
-                </button>
-              ))}
-            </div>
-          )}
-        </aside>
+      {/* ── Main content ──────────────────────────────────────────────────── */}
+      {/* The map stays mounted, so it keeps its zoom and plays its intro only once. */}
+      <div
+        className={`absolute inset-0 transition-[opacity,visibility] duration-150 ${view === "map" ? "" : "invisible opacity-0"}`}
+      >
+        <NetworkGraph
+          highlight={search || undefined}
+          category={category}
+          role={role}
+          selected={selected}
+          onSelect={select}
+        />
+      </div>
 
-        {/* ── Main content ──────────────────────────────────────────────────── */}
-        <div className="flex-1 min-w-0 overflow-hidden relative">
-          <AnimatePresence mode="wait">
-            {view === "graph" ? (
-              <motion.div
-                key="graph"
-                className="absolute inset-0"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.2 }}
-              >
-                <Suspense fallback={
-                  <div className="flex items-center justify-center h-full text-muted-foreground">
-                    Loading graph…
-                  </div>
-                }>
-                  <NetworkGraph
-                    highlight={search || undefined}
-                    selected={graphSelected}
-                    onSelect={(node) => {
-                      setGraphSelected(node);
-                      if (node?.type === "band") setSelectedBand(node.id);
-                      else if (!node) setSelectedBand(null);
-                    }}
-                  />
-                </Suspense>
-
-                <AnimatePresence>
-                  {graphSelected && (
-                    <Suspense fallback={null}>
-                      <DetailPanel
-                        selected={graphSelected}
-                        onClose={() => { setGraphSelected(null); setSelectedBand(null); }}
-                        onSelect={(node) => {
-                          setGraphSelected(node);
-                          if (node.type === "band") setSelectedBand(node.id);
-                        }}
-                      />
-                    </Suspense>
-                  )}
-                </AnimatePresence>
-              </motion.div>
-            ) : (
-              <motion.div
-                key="cards"
-                className="absolute inset-0 overflow-y-auto p-6"
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8 }}
-                transition={{ duration: 0.2 }}
-              >
+      <AnimatePresence>
+        {view === "timeline" && (
+          <motion.div
+            key="timeline"
+            className={`absolute inset-y-0 left-64 overflow-x-auto pt-16 ${selected ? "right-0 min-[900px]:right-[29rem]" : "right-0"}`}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.15 }}
+          >
+            <Timeline selected={selected} lit={lit} onSelect={select} />
+          </motion.div>
+        )}
+        {view === "cards" && (
+          <motion.div
+            key="cards"
+            className="absolute inset-0 overflow-y-auto p-6 pt-16 pl-64"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.15 }}
+          >
                 <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3 max-w-5xl mx-auto">
                   {groupedByBand.map(({ band, memberMap, context }) => (
                     <Card
                       key={band}
-                      className="cursor-pointer hover:shadow-md transition-shadow"
-                      onClick={() => handleBandFilter(band)}
+                      className="cursor-pointer bg-card/70 backdrop-blur border-t-2 transition-transform hover:-translate-y-1 hover:shadow-xl"
+                      style={{ borderTopColor: bandColor(band) }}
+                      onClick={() => toggleBand(band)}
                     >
                       <CardHeader className="pb-3">
-                        <CardTitle className="text-base">{band}</CardTitle>
+                        <CardTitle className="text-lg">{band}</CardTitle>
                         <CardDescription className="text-xs">{context}</CardDescription>
                       </CardHeader>
                       <CardContent className="space-y-1.5">
@@ -217,7 +268,8 @@ export default function Home() {
                               {note && <span className="text-xs text-muted-foreground italic">{note}</span>}
                             </div>
                             <Badge
-                              className={`text-xs shrink-0 ${BAND_COLORS[band] ?? "bg-gray-100 text-gray-800"}`}
+                              className="text-xs shrink-0"
+                              style={{ color: bandColor(band), borderColor: bandColor(band, 0.35), background: bandColor(band, 0.12) }}
                               variant="outline"
                             >
                               {role}
@@ -233,11 +285,17 @@ export default function Home() {
                     </p>
                   )}
                 </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
-      </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {selected && view !== "cards" && (
+          <Suspense fallback={null}>
+            <DetailPanel selected={selected} onClose={() => select(null)} onSelect={select} />
+          </Suspense>
+        )}
+      </AnimatePresence>
     </main>
   );
 }

@@ -2,13 +2,16 @@
 
 import { motion } from "framer-motion";
 import { X } from "lucide-react";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Separator } from "@/components/ui/separator";
 import { DATA, normalizeBandName } from "@/lib/data";
 import { getEnriched } from "@/lib/enriched";
-import type { SelectedNode } from "@/components/NetworkGraph";
+import {
+  CATEGORY_COLORS,
+  categoryOfMember,
+  membersOf,
+  bandsOf,
+  splitRoles,
+  type SelectedNode,
+} from "@/lib/graph";
 
 interface Props {
   selected: SelectedNode;
@@ -16,159 +19,114 @@ interface Props {
   onSelect: (node: SelectedNode) => void;
 }
 
+const unique = (list: (string | null | undefined)[]) => [...new Set(list.filter((v): v is string => !!v))];
+
+/** A white label followed by its values as gray chips. */
+function Fact({ label, values }: { label: string; values: string[] }) {
+  if (values.length === 0) return null;
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      <span className="rounded-sm bg-white px-2 py-1 text-black">{label}</span>
+      {values.map((v) => (
+        <span key={v} className="rounded-sm bg-neutral-600 px-2 py-1 text-white">{v}</span>
+      ))}
+    </div>
+  );
+}
+
 export default function DetailPanel({ selected, onClose, onSelect }: Props) {
   const isBand = selected.type === "band";
+  const color = CATEGORY_COLORS[isBand ? "band" : categoryOfMember(selected.id)];
 
-  const rows = isBand
-    ? DATA.filter((d) => normalizeBandName(d.band).name === selected.id)
-    : DATA.filter((d) => d.member === selected.id);
-
-  // Band view: group by member, merge roles + formation notes
-  type MemberEntry = { roles: string[]; notes: string[] };
-  const memberGroups = new Map<string, MemberEntry>();
-  if (isBand) {
-    rows.forEach(({ member, role, band }) => {
-      const { note } = normalizeBandName(band);
-      if (!memberGroups.has(member)) memberGroups.set(member, { roles: [], notes: [] });
-      const e = memberGroups.get(member)!;
-      if (!e.roles.includes(role)) e.roles.push(role);
-      if (note && !e.notes.includes(note)) e.notes.push(note);
-    });
-  }
-
-  // Member view: group by canonical band name, merge roles + formation notes
-  type BandEntry = { name: string; roles: string[]; notes: string[] };
-  const bandGroups = new Map<string, BandEntry>();
-  if (!isBand) {
-    rows.forEach(({ band, role }) => {
-      const { name, note } = normalizeBandName(band);
-      if (!bandGroups.has(name)) bandGroups.set(name, { name, roles: [], notes: [] });
-      const e = bandGroups.get(name)!;
-      if (!e.roles.includes(role)) e.roles.push(role);
-      if (note && !e.notes.includes(note)) e.notes.push(note);
-    });
-  }
-
-  const memberCount = memberGroups.size;
-  const bandCount = bandGroups.size;
-  const subtitle = isBand
-    ? `${memberCount} member${memberCount !== 1 ? "s" : ""}`
-    : `${bandCount} band${bandCount !== 1 ? "s" : ""}`;
+  const rows = DATA.filter((d) =>
+    isBand ? normalizeBandName(d.band).name === selected.id : d.member === selected.id
+  );
+  const sources = unique(rows.flatMap((r) => r.citations.match(/\d+/g) ?? [])).sort((a, b) => Number(a) - Number(b));
 
   const enriched = getEnriched(selected.id);
   const mb = enriched?.musicbrainz;
-  const bio = enriched?.wikipedia_summary;
-  const genres = [...new Set([...(mb?.genres ?? []), ...(mb?.tags ?? [])])].slice(0, 6);
+  const years = unique([mb?.beginDate?.slice(0, 4), mb?.endDate?.slice(0, 4)]).join("–");
+
+  const connections: SelectedNode[] = isBand
+    ? (membersOf.get(selected.id) ?? []).map((id) => ({ type: "member", id }))
+    : (bandsOf.get(selected.id) ?? []).map((id) => ({ type: "band", id }));
+
+  const rolesWith = (other: SelectedNode) => {
+    const member = isBand ? other.id : selected.id;
+    const band = isBand ? selected.id : other.id;
+    return unique(
+      DATA.filter((d) => d.member === member && normalizeBandName(d.band).name === band)
+        .flatMap((d) => splitRoles(d.role))
+    ).join(", ");
+  };
 
   return (
-    <motion.div
-      initial={{ x: "100%", opacity: 0 }}
+    <motion.aside
+      initial={{ x: 40, opacity: 0 }}
       animate={{ x: 0, opacity: 1 }}
-      exit={{ x: "100%", opacity: 0 }}
+      exit={{ x: 40, opacity: 0 }}
       transition={{ type: "spring", stiffness: 320, damping: 30 }}
-      className="absolute top-0 right-0 h-full w-80 z-10 shadow-2xl"
+      aria-label={`About ${selected.id}`}
+      className="absolute bottom-20 right-3 top-16 z-30 flex w-[min(28rem,calc(100%-1.5rem))] flex-col gap-5 overflow-y-auto text-base"
     >
-      <Card className="h-full rounded-none border-l border-t-0 border-b-0 border-r-0 flex flex-col">
-        <CardHeader className="pb-3 flex-row items-start justify-between gap-2 shrink-0">
-          <div className="min-w-0">
-            <Badge variant="outline" className="mb-1 text-xs">
-              {isBand ? "Band" : "Musician"}
-            </Badge>
-            <CardTitle className="text-base leading-snug">{selected.id}</CardTitle>
-            <CardDescription className="text-xs mt-0.5">{subtitle}</CardDescription>
-          </div>
-          <Button variant="ghost" size="icon" className="shrink-0 -mr-2 -mt-1" onClick={onClose}>
-            <X className="w-4 h-4" />
-          </Button>
-        </CardHeader>
+      <div className="flex items-start justify-between gap-3">
+        <h2 className="rounded-sm px-2 py-1 text-black" style={{ background: color }}>{selected.id}</h2>
+        <button
+          aria-label="Close"
+          onClick={onClose}
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-black"
+          style={{ background: color }}
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
 
-        <Separator />
+      <div className="space-y-2">
+        <Fact label="Life" values={unique([mb?.area, years])} />
+        {isBand ? (
+          <Fact label="Formation" values={unique(rows.flatMap((r) => [normalizeBandName(r.band).note, r.context]))} />
+        ) : (
+          <Fact label="Roles" values={unique(rows.flatMap((r) => splitRoles(r.role)))} />
+        )}
+        <Fact label="Genres" values={unique([...(mb?.genres ?? []), ...(mb?.tags ?? [])]).slice(0, 6)} />
+      </div>
 
-        <CardContent className="flex-1 overflow-y-auto pt-4 space-y-4 text-sm">
-
-          {/* ── Enriched info ──────────────────────────────────────────────── */}
-          {(bio || mb?.beginDate || genres.length > 0) && (
-            <div className="space-y-2.5">
-              {/* Dates + location */}
-              {(mb?.beginDate || mb?.area) && (
-                <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                  {mb.area && <span>📍 {mb.area}</span>}
-                  {mb.beginDate && (
-                    <span>
-                      📅 {mb.beginDate.slice(0, 4)}
-                      {mb.endDate ? ` – ${mb.endDate.slice(0, 4)}` : ""}
-                    </span>
-                  )}
-                </div>
-              )}
-
-              {/* Genre / tag chips */}
-              {genres.length > 0 && (
-                <div className="flex flex-wrap gap-1">
-                  {genres.map((g) => (
-                    <span
-                      key={g}
-                      className="text-xs bg-muted text-muted-foreground rounded-full px-2 py-0.5 capitalize"
-                    >
-                      {g}
-                    </span>
-                  ))}
-                </div>
-              )}
-
-              {/* Wikipedia bio */}
-              {bio && (
-                <p className="text-xs text-muted-foreground leading-relaxed line-clamp-5">{bio}</p>
-              )}
-
-              <Separator />
+      <section>
+        <h3 className="mb-2 text-muted-foreground">Information</h3>
+        <div className="overflow-hidden rounded-lg bg-neutral-800">
+          <p className="p-3 leading-snug">
+            {enriched?.wikipedia_summary ?? "No description yet."}
+          </p>
+          {sources.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 border-t border-neutral-600 p-3 text-sm">
+              <span className="mr-1 text-muted-foreground">Sources</span>
+              {sources.map((n) => (
+                <span key={n} className="rounded-full border border-neutral-500 px-2.5 py-0.5">{n}</span>
+              ))}
             </div>
           )}
+        </div>
+      </section>
 
-          {/* ── Member / band list ─────────────────────────────────────────── */}
-          <div className="space-y-1">
-            {isBand ? (
-              [...memberGroups.entries()].map(([member, { roles, notes }]) => (
-                <button
-                  key={member}
-                  onClick={() => onSelect({ type: "member", id: member })}
-                  className="w-full text-left flex items-start justify-between gap-2 group rounded-md px-2 py-1.5 hover:bg-accent transition-colors"
-                >
-                  <div className="flex flex-col gap-0.5 min-w-0">
-                    <span className="text-sm font-medium group-hover:text-primary transition-colors truncate">
-                      {member}
-                    </span>
-                    {notes.length > 0 && (
-                      <span className="text-xs text-muted-foreground italic">
-                        {notes.join(" · ")}
-                      </span>
-                    )}
-                  </div>
-                  <Badge variant="secondary" className="text-xs shrink-0 max-w-[120px] truncate">
-                    {roles.join(" / ")}
-                  </Badge>
-                </button>
-              ))
-            ) : (
-              [...bandGroups.values()].map(({ name, roles, notes }) => (
-                <button
-                  key={name}
-                  onClick={() => onSelect({ type: "band", id: name })}
-                  className="w-full text-left rounded-md px-2 py-2 hover:bg-accent transition-colors group space-y-0.5"
-                >
-                  <div className="text-sm font-medium group-hover:text-primary transition-colors">
-                    {name}
-                  </div>
-                  <div className="text-xs text-muted-foreground">{roles.join(" / ")}</div>
-                  {notes.length > 0 && (
-                    <div className="text-xs text-muted-foreground italic">{notes.join(" · ")}</div>
-                  )}
-                </button>
-              ))
-            )}
-          </div>
-        </CardContent>
-      </Card>
-    </motion.div>
+      <section>
+        <h3 className="mb-2 text-muted-foreground">Connections [ {connections.length} ]</h3>
+        <ul className="space-y-1.5">
+          {connections.map((other) => (
+            <li key={other.id} className="flex items-baseline gap-2">
+              <button
+                onClick={() => onSelect(other)}
+                className="rounded-sm px-2 py-0.5 text-left text-black hover:brightness-125"
+                style={{
+                  background: CATEGORY_COLORS[other.type === "band" ? "band" : categoryOfMember(other.id)],
+                }}
+              >
+                {other.id}
+              </button>
+              <span className="text-sm text-muted-foreground">{rolesWith(other)}</span>
+            </li>
+          ))}
+        </ul>
+      </section>
+    </motion.aside>
   );
 }

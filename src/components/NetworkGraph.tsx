@@ -1,22 +1,28 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { DATA, normalizeBandName } from "@/lib/data";
-import * as dagre from "@dagrejs/dagre";
+import {
+  CATEGORY_COLORS,
+  categoryOfMember,
+  litNodes,
+  membersOf,
+  type Category,
+  type SelectedNode,
+} from "@/lib/graph";
+import { forceCollide, forceLink, forceManyBody, forceSimulation, forceX, forceY } from "d3";
 
-export type SelectedNode = { type: "band" | "member"; id: string };
+export type { SelectedNode };
 
 interface Props {
   highlight?: string;
+  /** Lights up every node of one category when nothing else is selected. */
+  category?: Category | null;
+  /** Lights up the musicians with this role. */
+  role?: string | null;
   selected?: SelectedNode | null;
   onSelect?: (node: SelectedNode | null) => void;
 }
-
-const BAND_COLOR_LIST = [
-  "#6366f1", "#f59e0b", "#10b981", "#ef4444", "#8b5cf6",
-  "#ec4899", "#14b8a6", "#f97316", "#3b82f6", "#84cc16",
-  "#06b6d4", "#a855f7", "#e11d48", "#0ea5e9",
-];
 
 interface NodeDatum {
   id: string;
@@ -33,31 +39,17 @@ interface LinkDatum {
   bandId: string;
 }
 
-function wrapLabel(name: string): string[] {
-  if (name.length <= 14) return [name];
-  const words = name.split(/\s+/);
-  const lines: string[] = [];
-  let cur = "";
-  for (const w of words) {
-    const next = cur ? `${cur} ${w}` : w;
-    if (next.length <= 14) {
-      cur = next;
-    } else {
-      if (cur) lines.push(cur);
-      else lines.push(w.slice(0, 14));
-      cur = cur ? w : "";
-      if (lines.length >= 2) { cur = ""; break; }
-    }
-  }
-  if (cur && lines.length < 2) lines.push(cur);
-  return lines;
-}
+const categoryOf = (n: NodeDatum): Category =>
+  n.type === "band" ? "band" : categoryOfMember(n.name);
+
+/** Size carries importance: large bands first, then musicians who connect bands. */
+const radiusOf = (n: NodeDatum) =>
+  n.type === "band"
+    ? 4 + Math.sqrt(membersOf.get(n.name)?.length ?? 1) * 2.2
+    : n.bands.length > 1 ? 3 + n.bands.length * 0.7 : 2.8;
 
 function buildGraphData() {
   const bands = [...new Set(DATA.map((d) => normalizeBandName(d.band).name))];
-  const bandColor = new Map(
-    bands.map((b, i) => [b, BAND_COLOR_LIST[i % BAND_COLOR_LIST.length]])
-  );
 
   const memberBandsMap = new Map<string, Set<string>>();
   DATA.forEach(({ band, member }) => {
@@ -87,291 +79,267 @@ function buildGraphData() {
 
   const links: LinkDatum[] = [];
   memberBandsMap.forEach((mBands, member) => {
-    const memberNode = nodes.find((n) => n.name === member);
+    const memberNode = nodes.find((n) => n.id === `member::${member}`);
     mBands.forEach((band) => {
-      const bandNode = nodes.find((n) => n.name === band);
+      const bandNode = nodes.find((n) => n.id === `band::${band}`);
       if (memberNode && bandNode) {
         links.push({ source: memberNode, target: bandNode, bandId: band });
       }
     });
   });
 
-  // Use Dagre for layout
-  const g = new dagre.graphlib.Graph({ directed: true });
-  g.setGraph({ rankdir: "LR", ranksep: 120, nodesep: 60 });
-  g.setDefaultEdgeLabel(() => ({}));
+  // Force layout, run to completion up front so the graph is still. Each band
+  // pulls its members into a cluster; shared musicians sit between clusters.
+  // Forces work on copies of the links, because d3 rewrites their endpoints.
+  forceSimulation(nodes)
+    .force("link", forceLink<NodeDatum, LinkDatum>(links.map((l) => ({ ...l }))).distance(34).strength(0.7))
+    .force("charge", forceManyBody().strength(-110).distanceMax(320))
+    .force("collide", forceCollide<NodeDatum>((n) => radiusOf(n) + 3))
+    .force("x", forceX(0).strength(0.07))
+    .force("y", forceY(0).strength(0.11))
+    .stop()
+    .tick(400);
 
-  nodes.forEach((node) => {
-    g.setNode(node.id, { width: node.type === "band" ? 48 : 20, height: node.type === "band" ? 48 : 20 });
-  });
-
-  links.forEach((link) => {
-    g.setEdge(link.source.id, link.target.id);
-  });
-
-  dagre.layout(g);
-
-  // Update node positions from Dagre
-  nodes.forEach((node) => {
-    const pos = g.node(node.id);
-    node.x = pos.x;
-    node.y = pos.y;
-  });
-
-  return { nodes, links, bandColor };
+  return { nodes, links };
 }
 
-export default function NetworkGraph({ highlight, selected, onSelect }: Props) {
-  const containerRef = useRef<HTMLDivElement>(null);
+const PER_RING = 14;
+
+/** Where the focused node's connections go: rings around the place it already has. */
+function focusLayout(nodes: NodeDatum[], selected: SelectedNode | null | undefined) {
+  const center = selected && nodes.find((n) => n.type === selected.type && n.name === selected.id);
+  if (!center) return null;
+  const near = nodes.filter((n) =>
+    center.type === "band" ? n.type === "member" && n.bands.includes(center.name) : n.type === "band" && center.bands.includes(n.name)
+  );
+  const places = new Map([[center.id, { x: center.x, y: center.y }]]);
+  near.forEach((node, i) => {
+    const ring = Math.floor(i / PER_RING);
+    const inRing = Math.min(PER_RING, near.length - ring * PER_RING);
+    const angle = ((i % PER_RING) / inRing) * Math.PI * 2 - Math.PI / 2 + ring * 0.22;
+    const radius = 90 + ring * 55;
+    places.set(node.id, {
+      x: center.x + Math.cos(angle) * radius * 1.35,
+      y: center.y + Math.sin(angle) * radius,
+    });
+  });
+  const radius = 90 + Math.floor(Math.max(0, near.length - 1) / PER_RING) * 55;
+  return { center, places, halfWidth: radius * 1.35 + 70, halfHeight: radius + 35 };
+}
+
+export default function NetworkGraph({ highlight, category, role, selected, onSelect }: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
-  const selectedRef = useRef(selected);
-  const highlightRef = useRef(highlight);
-  const onSelectRef = useRef(onSelect);
+  const draggedRef = useRef(false);
+  const zoomRef = useRef<(factor: number) => void>(() => {});
+  // `smooth` animates the camera into and out of focus, but not while panning or zooming.
+  const [view, setView] = useState({ x: 0, y: 0, k: 1, smooth: false });
+  const homeView = useRef<{ x: number; y: number; k: number } | null>(null);
+  const [hovered, setHovered] = useState<string | null>(null);
+  const { nodes, links } = useMemo(() => buildGraphData(), []);
 
-  useEffect(() => { selectedRef.current = selected; }, [selected]);
-  useEffect(() => { highlightRef.current = highlight; }, [highlight]);
-  useEffect(() => { onSelectRef.current = onSelect; }, [onSelect]);
-
-  // Render static graph
-  useEffect(() => {
-    const container = containerRef.current;
-    const svg = svgRef.current;
-    if (!container || !svg) return;
-
-    const { nodes, links, bandColor } = buildGraphData();
-    const { width, height } = container.getBoundingClientRect();
-
-    // Clear previous content
-    while (svg.lastChild) svg.removeChild(svg.lastChild);
-
-    // Pan/zoom with vanilla JS
-    let scale = 1, translateX = 0, translateY = 0;
-    let isMouseDown = false, startX = 0, startY = 0;
-
-    const root = document.createElementNS("http://www.w3.org/2000/svg", "g");
-    svg.appendChild(root);
-
-    // Render edges
-    links.forEach((link) => {
-      const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
-      line.setAttribute("x1", String(link.source.x));
-      line.setAttribute("y1", String(link.source.y));
-      line.setAttribute("x2", String(link.target.x));
-      line.setAttribute("y2", String(link.target.y));
-      line.setAttribute("stroke", bandColor.get(link.bandId) ?? "#94a3b8");
-      line.setAttribute("stroke-width", "1");
-      line.setAttribute("opacity", "0.25");
-      root.appendChild(line);
-    });
-
-    // Render member nodes
-    nodes.filter((n) => n.type === "member").forEach((node) => {
-      const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-      circle.setAttribute("cx", String(node.x));
-      circle.setAttribute("cy", String(node.y));
-      circle.setAttribute("r", String(node.bands.length > 1 ? 7 : 5));
-      circle.setAttribute("fill", node.bands.length > 1 ? "#1e293b" : (bandColor.get(node.bands[0]) ?? "#e2e8f0"));
-      circle.setAttribute("fill-opacity", String(node.bands.length > 1 ? 1 : 0.35));
-      circle.setAttribute("stroke", node.bands.length > 1 ? "#6366f1" : (bandColor.get(node.bands[0]) ?? "#94a3b8"));
-      circle.setAttribute("stroke-width", "1.5");
-      circle.setAttribute("cursor", "pointer");
-      circle.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        const cur = selectedRef.current;
-        onSelectRef.current?.(
-          cur?.type === "member" && cur.id === node.name ? null : { type: "member", id: node.name }
-        );
-      });
-      root.appendChild(circle);
-    });
-
-    // Render band nodes
-    nodes.filter((n) => n.type === "band").forEach((node) => {
-      const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
-      g.setAttribute("cursor", "pointer");
-      g.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        const cur = selectedRef.current;
-        onSelectRef.current?.(
-          cur?.type === "band" && cur.id === node.name ? null : { type: "band", id: node.name }
-        );
-      });
-
-      const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-      circle.setAttribute("cx", String(node.x));
-      circle.setAttribute("cy", String(node.y));
-      circle.setAttribute("r", "24");
-      circle.setAttribute("fill", bandColor.get(node.name) ?? "#6366f1");
-      g.appendChild(circle);
-
-      const lines = wrapLabel(node.name);
-      lines.forEach((line, i) => {
-        const text = document.createElementNS("http://www.w3.org/2000/svg", "text");
-        text.setAttribute("x", String(node.x));
-        text.setAttribute("y", String(node.y + 30 + i * 13));
-        text.setAttribute("text-anchor", "middle");
-        text.setAttribute("font-size", "9");
-        text.setAttribute("font-weight", "600");
-        text.setAttribute("fill", "#334155");
-        text.setAttribute("pointer-events", "none");
-        text.textContent = line;
-        g.appendChild(text);
-      });
-
-      root.appendChild(g);
-    });
-
-    // Pan/zoom handlers
-    svg.addEventListener("wheel", (e) => {
-      e.preventDefault();
-      const factor = e.deltaY > 0 ? 0.9 : 1.1;
-      scale *= factor;
-      scale = Math.max(0.04, Math.min(4, scale));
-      root.setAttribute("transform", `translate(${translateX},${translateY}) scale(${scale})`);
-    });
-
-    svg.addEventListener("mousedown", (e) => {
-      isMouseDown = true;
-      startX = e.clientX - translateX;
-      startY = e.clientY - translateY;
-      svg.style.cursor = "grabbing";
-    });
-
-    document.addEventListener("mousemove", (e) => {
-      if (!isMouseDown) return;
-      translateX = e.clientX - startX;
-      translateY = e.clientY - startY;
-      root.setAttribute("transform", `translate(${translateX},${translateY}) scale(${scale})`);
-    });
-
-    document.addEventListener("mouseup", () => {
-      isMouseDown = false;
-      svg.style.cursor = "grab";
-    });
-
-    svg.addEventListener("click", () => onSelectRef.current?.(null));
-
-    // Apply styling on selection/highlight change
-    const updateStyles = () => {
-      const sel = selectedRef.current;
-      const hl = highlightRef.current?.toLowerCase();
-
-      const activeBands = new Set<string>();
-      const activeMembers = new Set<string>();
-
-      if (sel?.type === "band") {
-        activeBands.add(sel.id);
-        DATA.filter((d) => normalizeBandName(d.band).name === sel.id).forEach((d) =>
-          activeMembers.add(d.member)
-        );
-      } else if (sel?.type === "member") {
-        activeMembers.add(sel.id);
-        DATA.filter((d) => d.member === sel.id).forEach((d) =>
-          activeBands.add(normalizeBandName(d.band).name)
-        );
-      }
-
-      const isLit = (type: "band" | "member", name: string) => {
-        if (!sel && !hl) return true;
-        if (hl) return name.toLowerCase().includes(hl);
-        return type === "band" ? activeBands.has(name) : activeMembers.has(name);
-      };
-
-      root.querySelectorAll("circle").forEach((el) => {
-        const nodeData = nodes.find((n) => n.x === Number(el.getAttribute("cx")) && n.y === Number(el.getAttribute("cy")));
-        if (!nodeData) return;
-        el.setAttribute("opacity", String(isLit(nodeData.type, nodeData.name) ? 1 : 0.08));
-      });
-
-      root.querySelectorAll("line").forEach((el) => {
-        const opacity = !sel && !hl ? 0.25 : 0.04;
-        el.setAttribute("opacity", String(opacity));
-      });
-    };
-
-    const handleMouseMove = (e: MouseEvent) => {
-      if (!isMouseDown) return;
-      translateX = e.clientX - startX;
-      translateY = e.clientY - startY;
-      root.setAttribute("transform", `translate(${translateX},${translateY}) scale(${scale})`);
-    };
-
-    const handleMouseUp = () => {
-      isMouseDown = false;
-      svg.style.cursor = "grab";
-    };
-
-    document.addEventListener("mousemove", handleMouseMove);
-    document.addEventListener("mouseup", handleMouseUp);
-
-    return () => {
-      document.removeEventListener("mousemove", handleMouseMove);
-      document.removeEventListener("mouseup", handleMouseUp);
-      updateStyles();
-    };
-  }, []);
-
-  // Update styles when selection/highlight changes
+  // Fit the graph on screen, then handle pan and zoom.
   useEffect(() => {
     const svg = svgRef.current;
     if (!svg) return;
-    const root = svg.querySelector("g");
-    if (!root) return;
 
-    const { nodes } = buildGraphData();
-    const sel = selectedRef.current;
-    const hl = highlightRef.current?.toLowerCase();
+    const { width, height } = svg.getBoundingClientRect();
+    const xs = nodes.map((n) => n.x);
+    const ys = nodes.map((n) => n.y);
+    const [minX, maxX] = [Math.min(...xs) - 40, Math.max(...xs) + 40];
+    const [minY, maxY] = [Math.min(...ys) - 40, Math.max(...ys) + 40];
+    const fit = Math.min(1.6, width / (maxX - minX), height / (maxY - minY));
+    setView({
+      smooth: false,
+      k: fit,
+      x: width / 2 - ((minX + maxX) / 2) * fit,
+      y: height / 2 - ((minY + maxY) / 2) * fit,
+    });
 
-    const activeBands = new Set<string>();
-    const activeMembers = new Set<string>();
+    const zoom = (factor: number, px: number, py: number) =>
+      setView((v) => {
+        const k = Math.max(0.2, Math.min(6, v.k * factor));
+        return { smooth: false, k, x: px - ((px - v.x) / v.k) * k, y: py - ((py - v.y) / v.k) * k };
+      });
+    zoomRef.current = (factor) => zoom(factor, svg.clientWidth / 2, svg.clientHeight / 2);
 
-    if (sel?.type === "band") {
-      activeBands.add(sel.id);
-      DATA.filter((d) => normalizeBandName(d.band).name === sel.id).forEach((d) =>
-        activeMembers.add(d.member)
-      );
-    } else if (sel?.type === "member") {
-      activeMembers.add(sel.id);
-      DATA.filter((d) => d.member === sel.id).forEach((d) =>
-        activeBands.add(normalizeBandName(d.band).name)
-      );
-    }
+    let last: { x: number; y: number } | null = null;
+    let travelled = 0;
 
-    const isLit = (type: "band" | "member", name: string) => {
-      if (!sel && !hl) return true;
-      if (hl) return name.toLowerCase().includes(hl);
-      return type === "band" ? activeBands.has(name) : activeMembers.has(name);
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = svg.getBoundingClientRect();
+      zoom(e.deltaY > 0 ? 0.9 : 1.1, e.clientX - rect.left, e.clientY - rect.top);
     };
+    const onDown = (e: PointerEvent) => {
+      last = { x: e.clientX, y: e.clientY };
+      travelled = 0;
+      draggedRef.current = false;
+    };
+    const onMove = (e: PointerEvent) => {
+      if (!last) return;
+      const dx = e.clientX - last.x;
+      const dy = e.clientY - last.y;
+      last = { x: e.clientX, y: e.clientY };
+      travelled += Math.abs(dx) + Math.abs(dy);
+      if (travelled > 4) draggedRef.current = true;
+      setView((v) => ({ ...v, smooth: false, x: v.x + dx, y: v.y + dy }));
+    };
+    const onUp = () => { last = null; };
 
-    root.querySelectorAll("circle").forEach((el) => {
-      const nodeData = nodes.find((n) => n.x === Number(el.getAttribute("cx")) && n.y === Number(el.getAttribute("cy")));
-      if (!nodeData) return;
-      el.setAttribute("opacity", String(isLit(nodeData.type, nodeData.name) ? 1 : 0.08));
-    });
+    svg.addEventListener("wheel", onWheel, { passive: false });
+    svg.addEventListener("pointerdown", onDown);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    return () => {
+      svg.removeEventListener("wheel", onWheel);
+      svg.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+  }, [nodes]);
 
-    root.querySelectorAll("line").forEach((el) => {
-      const opacity = !sel && !hl ? 0.25 : 0.04;
-      el.setAttribute("opacity", String(opacity));
+  const focus = useMemo(() => focusLayout(nodes, selected), [nodes, selected]);
+
+  // Move the camera to the focused node, clear of the side columns, and back again.
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const frame = requestAnimationFrame(() => {
+      if (!focus) {
+        const home = homeView.current;
+        homeView.current = null;
+        if (home) setView({ ...home, smooth: true });
+        return;
+      }
+      const { width, height } = svg.getBoundingClientRect();
+      const wide = width > 900;
+      const left = wide ? 250 : 0;
+      const free = width - left - (wide ? 470 : 0);
+      const k = Math.min(2.4, free / (focus.halfWidth * 2), (height - 130) / (focus.halfHeight * 2));
+      setView((v) => {
+        homeView.current ??= { x: v.x, y: v.y, k: v.k };
+        return { smooth: true, k, x: left + free / 2 - focus.center.x * k, y: height / 2 - focus.center.y * k };
+      });
     });
-  }, [selected, highlight]);
+    return () => cancelAnimationFrame(frame);
+  }, [focus]);
+
+  // Hovering previews a node's connections when nothing else is focused.
+  const lit = useMemo(() => {
+    const focused = litNodes({ search: highlight, selected, category, role });
+    if (focused || !hovered) return focused;
+    const [type, name] = hovered.split("::");
+    return litNodes({ selected: { type: type as SelectedNode["type"], id: name } });
+  }, [highlight, category, role, selected, hovered]);
+
+  const select = (node: NodeDatum) => {
+    if (draggedRef.current) return;
+    const same = selected?.type === node.type && selected.id === node.name;
+    onSelect?.(same ? null : { type: node.type, id: node.name });
+  };
+
+  const nodeProps = (node: NodeDatum) => ({
+    onClick: (e: React.MouseEvent) => { e.stopPropagation(); select(node); },
+    onPointerEnter: () => setHovered(node.id),
+    onPointerLeave: () => setHovered(null),
+    opacity: !lit || lit.has(node.id) ? 1 : focus ? 0.07 : 0.14,
+    className: "cursor-pointer transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none",
+  });
 
   return (
-    <div ref={containerRef} className="w-full h-full relative overflow-hidden">
+    <div className="w-full h-full relative overflow-hidden">
       <svg
         ref={svgRef}
-        className="w-full h-full"
-        style={{ cursor: "grab", background: "#fafaf9" }}
-      />
-      <div className="absolute bottom-4 left-4 flex gap-4 text-xs text-slate-500 bg-white/80 backdrop-blur px-3 py-2 rounded-lg border border-slate-200 shadow-sm z-10 pointer-events-none">
-        <span className="flex items-center gap-1.5">
-          <span className="w-4 h-4 rounded-full bg-indigo-500 inline-block" /> Band
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-full bg-slate-800 inline-block border border-indigo-400" /> Multi-band
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span className="w-2 h-2 rounded-full bg-indigo-200 inline-block border border-indigo-400" /> Member
-        </span>
+        className="w-full h-full cursor-grab active:cursor-grabbing touch-none select-none"
+        onClick={() => { if (!draggedRef.current) onSelect?.(null); }}
+      >
+        <g
+          style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})` }}
+          className={view.smooth ? "transition-transform duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none" : ""}
+        >
+          <g className="graph-intro">
+            {links.map(({ source, target }) => {
+              const on = !focus && lit ? lit.has(source.id) && lit.has(target.id) : false;
+              return (
+                <line
+                  key={`${source.id}->${target.id}`}
+                  x1={source.x}
+                  y1={source.y}
+                  x2={target.x}
+                  y2={target.y}
+                  stroke={on ? "#e5e5e5" : "#2c2c2c"}
+                  strokeWidth={on ? 1 : 0.7}
+                  opacity={focus ? 0.08 : lit && !on ? 0.2 : 1}
+                />
+              );
+            })}
+
+            {focus && (
+              <g key={focus.center.id} className="focus-links">
+                {[...focus.places].slice(1).map(([id, { x, y }]) => (
+                  <line key={id} x1={focus.center.x} y1={focus.center.y} x2={x} y2={y} stroke="#737373" strokeWidth={0.8} />
+                ))}
+              </g>
+            )}
+
+            {nodes.map((node) => {
+              const isBand = node.type === "band";
+              const place = focus?.places.get(node.id);
+              const chosen = node === focus?.center;
+              const r = chosen ? 16 : place ? Math.max(5, radiusOf(node)) : radiusOf(node);
+              const active = lit?.has(node.id);
+              // In focus, name what is in the ring. At rest, only the larger bands.
+              const showName = focus
+                ? !!place
+                : lit
+                  ? active && (isBand || lit.size < 30)
+                  : isBand && ((membersOf.get(node.name)?.length ?? 0) >= 9 || view.k > 1.6);
+              // Text keeps the same size on screen while focused.
+              const fontSize = focus
+                ? (chosen ? 18 : 12) / view.k
+                : (isBand ? 10 : 8) / Math.max(1, view.k * 0.7);
+              return (
+                <g
+                  key={node.id}
+                  {...nodeProps(node)}
+                  style={{ transform: `translate(${place?.x ?? node.x}px, ${place?.y ?? node.y}px)` }}
+                >
+                  <circle r={r + 4} fill="transparent" />
+                  <circle r={r} fill={CATEGORY_COLORS[categoryOf(node)]} />
+                  <title>{node.name}</title>
+                  {showName && (
+                    <text
+                      y={chosen ? r + fontSize + 2 : place ? r + fontSize : -r - 4}
+                      textAnchor="middle"
+                      fontSize={fontSize}
+                      fontWeight={chosen || (isBand && !focus) ? 600 : 400}
+                      fill={active ? "#ffffff" : "#d4d4d4"}
+                      stroke="#0a0a0a"
+                      strokeWidth={fontSize / 4}
+                      paintOrder="stroke"
+                    >
+                      {node.name}
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+          </g>
+        </g>
+      </svg>
+      <div className="absolute bottom-6 right-6 flex gap-1">
+        {([["−", 0.75, "Zoom out"], ["+", 1.33, "Zoom in"]] as const).map(([label, factor, name]) => (
+          <button
+            key={name}
+            aria-label={name}
+            onClick={() => zoomRef.current(factor)}
+            className="h-8 w-8 rounded-full bg-white text-lg leading-none text-black hover:bg-neutral-300"
+          >
+            {label}
+          </button>
+        ))}
       </div>
     </div>
   );
